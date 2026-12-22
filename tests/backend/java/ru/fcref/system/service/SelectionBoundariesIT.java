@@ -124,6 +124,8 @@ class SelectionBoundariesIT {
         service.recordVerdict("reviewer", c.getId(), Verdict.RETRY, "revise");
         assertThat(c.currentStage().orElseThrow().getDueAt()).isEqualTo(decision.plus(7, ChronoUnit.DAYS));
         assertThat(service.submitStageResult("c", c.getId(), "second", "attempt2").getAttemptNumber()).isEqualTo(2);
+        assertThat(service.submitStageResult("c", c.getId(), "first", "attempt1").getAttemptNumber()).isEqualTo(1);
+        assertThat(c.currentStage().orElseThrow().getSubmittedResult()).isEqualTo("second");
     }
 
     @Test

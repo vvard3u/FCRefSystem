@@ -77,6 +77,20 @@ public class JdbcSelectionStateRepository implements SelectionStore {
     }
 
     @Override
+    public StageProgress submission(StageProgress stage, int attempt) {
+        return jdbcTemplate.queryForObject("""
+                select due_at, submitted_result, submitted_at from stage_attempts
+                where progress_id=? and attempt_number=?
+                """, (rs, row) -> {
+                    StageProgress original = stage.view(false);
+                    original.setAttemptNumber(attempt);
+                    original.setDueAt(rs.getTimestamp("due_at").toInstant());
+                    original.submit(rs.getString("submitted_result"), rs.getTimestamp("submitted_at").toInstant());
+                    return original;
+                }, stage.getId(), attempt);
+    }
+
+    @Override
     public void remember(String scope, String requestId, String payload, String result, Instant time) {
         jdbcTemplate.update("""
                 insert into processed_commands(id,scope,request_id,payload_hash,result_ref,created_at)

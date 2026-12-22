@@ -41,17 +41,24 @@ class ContractTests(unittest.TestCase):
         person = app.ready()
         path = f"/users/{person.user_id}/roles"
         app.post(path, ADMIN, {"role": "MODERATOR"})
-        self.assertIsInstance(app.get("/tasks", person.auth), list)
+        tasks = app.get("/tasks", person.auth)
+        payload = {"name": "Analysis", "description": "Explain the solution", "stageId": "task"}
+        task = app.post("/tasks", person.auth, payload)
+        self.assertIn(task, app.get("/tasks", person.auth))
+        app.post("/tasks/" + task["id"] + "/archive", person.auth)
+        self.assertEqual(app.get("/tasks", person.auth), tasks)
         before = app.get()
         app.post(person.path("votes"), person.auth, SUPPORT, expected=403)
         app.post(path, person.auth, {"role": "ADMIN"}, expected=403)
         self.assertEqual(app.get(), before)
         app.exchange(path + "/MODERATOR", ADMIN, method="DELETE")
         app.get("/tasks", person.auth, expected=403)
+        app.post("/tasks", person.auth, payload, expected=403)
 
     def test_rbac03_assignment_is_required_unless_admin(self):
         app = self.app
         p = app.register()
+        app.post(p.path("stage-results"), ADMIN, {"result": "not mine", "requestId": "admin"}, expected=403)
         app.submit(p, "review")
         other = next(auth for uid, auth in REVIEWERS.items() if uid != p.reviewer_id)
         before = app.get()
@@ -64,6 +71,21 @@ class ContractTests(unittest.TestCase):
         app.post(p.path("unblock"), ADMIN, {"reason": "resolved"})
         result = app.post(p.path("verdicts"), ADMIN, verdict)
         self.assertEqual(result["decidedByUserId"], "admin-1")
+
+    def test_rec03_replay_after_retry_returns_the_original_submission(self):
+        app = self.enterContext(application())
+        app.rules("task")
+        person = app.register()
+        first = app.submit(person, "original")
+        app.judge(person, "RETRY")
+        second = app.submit(person, "revision")
+        self.assertEqual(second["attemptNumber"], 2)
+        app.stop()
+        app.start()
+        before = app.get()
+        self.assertEqual(app.submit(person, "original"), first)
+        self.assertEqual(app.get(), before)
+        self.assertEqual(app.card(person)["stages"][0]["submittedResult"], "revision")
 
     def test_db05_delivery_rejects_duplicate_attempt_and_verdict(self):
         app = self.app

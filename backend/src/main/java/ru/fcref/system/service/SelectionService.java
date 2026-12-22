@@ -56,6 +56,7 @@ public class SelectionService {
     private final Map<String, SelectionRegulation> regulations = new LinkedHashMap<>();
     private final List<EventRecord> events = new ArrayList<>();
     private final Map<String, String> idempotencyIndex = new LinkedHashMap<>();
+    private final Map<String, StageProgress> inMemorySubmissions = new LinkedHashMap<>();
     private int invitationSequence = 100;
     private int candidateSequence = 100;
     private int regulationSequence = 1;
@@ -408,8 +409,18 @@ public class SelectionService {
         }
         requireText(result, "result", "Результат этапа обязателен");
         String scope = "stage-result:" + candidate.getId() + ":" + current.getStageId();
-        if (previous(scope, requestId, result.trim()) != null) {
-            return current;
+        String ref = previous(scope, requestId, result.trim());
+        if (ref != null) {
+            // Older commands only identify the stage, without an attempt number.
+            if (ref.equals(current.getId())) {
+                return current.view(false);
+            }
+            StageProgress original = store == null ? inMemorySubmissions.get(scope + ":" + requestId)
+                    : store.submission(current, Integer.parseInt(ref));
+            if (!result.trim().equals(original.getSubmittedResult())) {
+                throw new BusinessRuleException("REQUEST_CONFLICT", "С этим ключом уже приняты другие данные");
+            }
+            return original;
         }
         if (!stage.requiresSubmission()) {
             throw new BusinessRuleException("STAGE_DOES_NOT_ACCEPT_RESULT", "Текущий этап не принимает результат через систему");
@@ -421,8 +432,11 @@ public class SelectionService {
         if (current.getDueAt() != null && !submittedAt.isBefore(current.getDueAt())) {
             throw new BusinessRuleException("STAGE_EXPIRED", "Срок сдачи работы истёк");
         }
-        remember(scope, requestId, result.trim(), current.getId());
         current.submit(result.trim(), submittedAt);
+        remember(scope, requestId, result.trim(), Integer.toString(current.getAttemptNumber()));
+        if (store == null && requestId != null && !requestId.isBlank()) {
+            inMemorySubmissions.put(scope + ":" + requestId, current.view(false));
+        }
         candidate.setStatus(CandidateStatus.IN_REVIEW);
         event(
                 EventType.STAGE_RESULT_SUBMITTED,
