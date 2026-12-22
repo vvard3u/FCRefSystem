@@ -286,6 +286,7 @@ public class SelectionService {
     }
 
     private ActivationResult doActivateInvitation(String token, String fullName) {
+        requireText(token, "token", "Токен приглашения обязателен");
         Invitation invitation = invitations.values().stream()
                 .filter(value -> value.getToken().equals(token))
                 .findFirst()

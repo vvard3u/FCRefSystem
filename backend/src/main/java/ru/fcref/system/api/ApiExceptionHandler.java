@@ -3,6 +3,7 @@ package ru.fcref.system.api;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -16,6 +17,11 @@ public class ApiExceptionHandler {
         return ResponseEntity
                 .status(statusFor(exception.getCode()))
                 .body(new ApiError(exception.getCode(), exception.getMessage()));
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiError> handleInvalidJson() {
+        return ResponseEntity.badRequest().body(new ApiError("BAD_REQUEST", "Неверный формат данных запроса"));
     }
 
     @ExceptionHandler({IllegalArgumentException.class, MethodArgumentNotValidException.class})
