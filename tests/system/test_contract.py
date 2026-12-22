@@ -6,7 +6,7 @@ import uuid
 import psycopg
 from playwright.sync_api import expect, sync_playwright
 
-from harness import ADMIN, MEMBER, SUPPORT, VOTER, application
+from harness import ADMIN, BLOCK, MEMBER, REVIEWERS, SUPPORT, VOTER, application
 from test_browser import login, open_view, profile
 
 
@@ -35,6 +35,35 @@ class ContractTests(unittest.TestCase):
         app.db.execute("insert into app_users values ('off','off','{noop}fixture','Test',false)")
         app.post("/session", ("off", "fixture"), expected=401)
         self.assertEqual(app.rows("select user_id from user_sessions where user_id='off'"), [])
+
+    def test_rbac02_moderator_can_manage_tasks_but_not_vote_or_grant_roles(self):
+        app = self.app
+        person = app.ready()
+        path = f"/users/{person.user_id}/roles"
+        app.post(path, ADMIN, {"role": "MODERATOR"})
+        self.assertIsInstance(app.get("/tasks", person.auth), list)
+        before = app.get()
+        app.post(person.path("votes"), person.auth, SUPPORT, expected=403)
+        app.post(path, person.auth, {"role": "ADMIN"}, expected=403)
+        self.assertEqual(app.get(), before)
+        app.exchange(path + "/MODERATOR", ADMIN, method="DELETE")
+        app.get("/tasks", person.auth, expected=403)
+
+    def test_rbac03_assignment_is_required_unless_admin(self):
+        app = self.app
+        p = app.register()
+        app.submit(p, "review")
+        other = next(auth for uid, auth in REVIEWERS.items() if uid != p.reviewer_id)
+        before = app.get()
+        verdict = {"verdict": "PASSED", "report": "complete"}
+        app.post(p.path("verdicts"), other, verdict, expected=403)
+        app.post(p.path("blocks"), other, BLOCK, expected=403)
+        self.assertEqual(app.get(), before)
+        app.post(p.path("blocks"), p.reviewer, BLOCK)
+        app.post(p.path("unblock"), p.reviewer, {"reason": "resolved"}, expected=403)
+        app.post(p.path("unblock"), ADMIN, {"reason": "resolved"})
+        result = app.post(p.path("verdicts"), ADMIN, verdict)
+        self.assertEqual(result["decidedByUserId"], "admin-1")
 
     def test_db05_delivery_rejects_duplicate_attempt_and_verdict(self):
         app = self.app

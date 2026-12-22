@@ -18,15 +18,14 @@ case ${1:-system} in
             test_delivery.LiveTests.test_e2e01_to_05_success_retry_rejection_and_history \
             test_contract.ContractTests.test_rec04_vote_and_session_survive_restart
         ;;
-    model|delivery|browser|contract) set -- -m unittest -v "test_$1" ;;
+    model|delivery|browser|contract|deadline|installation) set -- -m unittest -v "test_$1" ;;
     recovery) set -- -m unittest -v -k test_rec test_delivery test_contract ;;
-    deadline) set -- -m unittest -v deadline ;;
     capacity) exec python tests/system/test_capacity.py ;;
     volume) set -- tests/system/volume.py ;;
     smoke|perf) set -- tests/system/load.py "$1" ;;
     stress) set -- tests/system/load.py stress --maximum 40 ;;
     *)
-        echo "Группы: show, system, model, delivery, browser, contract, recovery, capacity, deadline, volume, smoke, perf, stress" >&2
+        echo "Группы: show, system, model, delivery, browser, contract, recovery, capacity, deadline, installation, volume, smoke, perf, stress" >&2
         exit 2
         ;;
 esac
