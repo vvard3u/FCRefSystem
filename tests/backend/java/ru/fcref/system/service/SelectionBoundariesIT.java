@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import ru.fcref.system.config.AppProperties;
 import ru.fcref.system.domain.Candidate;
 import ru.fcref.system.domain.CandidateStatus;
+import ru.fcref.system.domain.EventType;
 import ru.fcref.system.domain.Invitation;
 import ru.fcref.system.domain.Role;
 import ru.fcref.system.domain.UserAccount;
@@ -98,6 +100,30 @@ class SelectionBoundariesIT {
         when(clock.instant()).thenReturn(accepted.plusSeconds(2));
         assertThat(service.submitStageResult("c", c.getId(), "work", "upload").getSubmittedAt()).isEqualTo(accepted);
         assertThat(service.snapshot().events()).hasSize(events);
+    }
+
+    @Test
+    void firstDeadlineUsesTheAssignmentEventTime() {
+        Invitation link = service.createInvitation("member", "", "invite");
+        Instant start = Instant.parse("2026-02-01T00:00:00Z");
+        when(clock.instant()).thenAnswer(call -> start.plusSeconds(service.snapshot().events().size()));
+        Candidate c = service.activateInvitation(link.getToken(), "Applicant").candidate();
+        Instant assigned = service.snapshot().events().stream()
+                .filter(event -> event.type() == EventType.STAGE_ASSIGNED).findFirst().orElseThrow().occurredAt();
+        assertThat(c.currentStage().orElseThrow().getDueAt()).isEqualTo(assigned.plus(7, ChronoUnit.DAYS));
+    }
+
+    @Test
+    void retryStartsAtTheVerdictEvenAfterTheFirstDeadline() {
+        Candidate c = voting();
+        service.castVote("reviewer", c.getId(), VoteChoice.SUPPORT, "complete");
+        service.closeVote("admin", c.getId());
+        service.submitStageResult("c", c.getId(), "first", "attempt1");
+        Instant decision = c.currentStage().orElseThrow().getDueAt().plusSeconds(1);
+        when(clock.instant()).thenReturn(decision);
+        service.recordVerdict("reviewer", c.getId(), Verdict.RETRY, "revise");
+        assertThat(c.currentStage().orElseThrow().getDueAt()).isEqualTo(decision.plus(7, ChronoUnit.DAYS));
+        assertThat(service.submitStageResult("c", c.getId(), "second", "attempt2").getAttemptNumber()).isEqualTo(2);
     }
 
     @Test

@@ -336,7 +336,7 @@ public class SelectionService {
 
         event(EventType.INVITATION_ACTIVATED, null, candidate.getId(), invitation.getId(), Map.of());
         event(EventType.CANDIDATE_REGISTERED, null, candidate.getId(), candidate.getId(), Map.of("fullName", candidate.getFullName()));
-        event(EventType.STAGE_ASSIGNED, null, candidate.getId(), firstStage.id(), stageAssignedDetails(firstStage, firstProgress));
+        recordAssignment(null, candidate, firstStage, firstProgress);
         return new ActivationResult(candidate, candidateUsername, candidatePassword);
     }
 
@@ -833,7 +833,7 @@ public class SelectionService {
 
     private StageProgress progressFrom(SelectionStage stage, StageState state, int attemptNumber) {
         stageProgressSequence++;
-        StageProgress progress = new StageProgress(
+        return new StageProgress(
                 "stage-progress-" + stageProgressSequence,
                 stage.id(),
                 stage.name(),
@@ -842,8 +842,12 @@ public class SelectionService {
                 state,
                 attemptNumber
         );
-        progress.setDueAt(now().plus(stage.dueDays(), ChronoUnit.DAYS));
-        return progress;
+    }
+
+    private void recordAssignment(String actor, Candidate candidate, SelectionStage stage, StageProgress progress) {
+        Instant start = now();
+        progress.setDueAt(start.plus(stage.dueDays(), ChronoUnit.DAYS));
+        event(EventType.STAGE_ASSIGNED, actor, candidate.getId(), stage.id(), stageAssignedDetails(stage, progress), start);
     }
 
     private void assignRandomInterviewer(Candidate candidate, StageProgress progress) {
@@ -946,13 +950,7 @@ public class SelectionService {
         nextProgress.setState(StageState.AVAILABLE);
         candidate.setStatus(nextStage.type() == StageType.VOTE ? CandidateStatus.VOTING : CandidateStatus.IN_PROGRESS);
         assignRandomInterviewer(candidate, nextProgress);
-        event(
-                EventType.STAGE_ASSIGNED,
-                actorUserId,
-                candidate.getId(),
-                nextStage.id(),
-                stageAssignedDetails(nextStage, nextProgress)
-        );
+        recordAssignment(actorUserId, candidate, nextStage, nextProgress);
         if (nextStage.type() == StageType.VOTE && candidate.openVotingSession().isEmpty()) {
             int thresholdPercent = nextStage.thresholdPercent() != null ? nextStage.thresholdPercent() : 60;
             VotingSession session = createVotingSession(actorUserId, nextStage.id(), thresholdPercent);
@@ -1146,6 +1144,11 @@ public class SelectionService {
     }
 
     private void event(EventType type, String actorUserId, String candidateId, String aggregateId, Map<String, Object> details) {
+        event(type, actorUserId, candidateId, aggregateId, details, now());
+    }
+
+    private void event(EventType type, String actorUserId, String candidateId, String aggregateId,
+                       Map<String, Object> details, Instant occurredAt) {
         EventRecord event = new EventRecord(
                 "event-" + UUID.randomUUID(),
                 type,
@@ -1153,7 +1156,7 @@ public class SelectionService {
                 candidateId,
                 aggregateId,
                 details,
-                now()
+                occurredAt
         );
         events.add(event);
         if (store == null) {

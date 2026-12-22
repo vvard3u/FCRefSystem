@@ -26,6 +26,8 @@ class DeadlineTest(unittest.TestCase):
         person = app.register()
         app.submit(person, "original")
         self.assertEqual(app.judge(person, "RETRY")["attemptNumber"], 2)
+        self.assertEqual(app.rows("""select attempt_number, due_at = started_at + interval '7 days'
+                                     from stage_attempts order by attempt_number"""), [(1, True), (2, True)])
         app.stop()
         app.db.execute("""update stage_attempts set started_at=now()-interval '8 days',
                           due_at=now()-interval '1 day' where attempt_number=1""")
