@@ -80,24 +80,24 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(app.card(person)["votingSessions"][0]["votes"], [vote])
 
     def test_ui03_counts_only_own_active_invitations(self):
-        with application() as app, sync_playwright() as pw:
-            app.post("/invitations", MEMBER, {"comment": "valid"})
-            old = app.post("/invitations", MEMBER, {"comment": "expired"})
-            app.stop()
-            app.db.execute("""update invitations set created_at=now()-interval '31 days',
-                              expires_at=now()-interval '1 day' where id=%s""", (old["id"],))
-            app.start()
-            browser = pw.chromium.launch()
-            try:
-                for auth, counts in [(MEMBER, ["2", "1", "2"]), (ADMIN, ["3", "0", "0"])]:
-                    with self.subTest(user=auth[0]), profile(browser) as page:
-                        login(page, app, auth)
-                        open_view(page, "invitations")
-                        expect(page.locator("#app .status-item strong")).to_have_text(counts)
-                        if auth == MEMBER:
-                            expect(page.locator("#app table")).to_contain_text("Истекло")
-            finally:
-                browser.close()
+        app = self.enterContext(application())
+        app.post("/invitations", MEMBER, {"comment": "valid"})
+        old = app.post("/invitations", MEMBER, {"comment": "expired"})
+        app.stop()
+        app.db.execute("""update invitations set created_at=now()-interval '31 days',
+                          expires_at=now()-interval '1 day' where id=%s""", (old["id"],))
+        app.start()
+
+        pw = self.enterContext(sync_playwright())
+        browser = pw.chromium.launch()
+        self.addCleanup(browser.close)
+        for auth, counts in [(MEMBER, ["2", "1", "2"]), (ADMIN, ["3", "0", "0"])]:
+            with self.subTest(user=auth[0]), profile(browser) as page:
+                login(page, app, auth)
+                open_view(page, "invitations")
+                expect(page.locator("#app .status-item strong")).to_have_text(counts)
+                if auth == MEMBER:
+                    expect(page.locator("#app table")).to_contain_text("Истекло")
 
 
 if __name__ == "__main__":
