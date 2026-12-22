@@ -150,12 +150,13 @@ class ContractTests(unittest.TestCase):
         app = self.app
         person = app.ready()
         vote = app.post(person.path("votes"), VOTER, SUPPORT)
+        second = app.post(person.path("votes"), REVIEWERS["privileged-2"], {"choice": "REJECT", "reason": "retry"})
         token = app.post("/session", ADMIN)["token"]
         before = app.get(auth=None, token=token)
         app.stop()
         app.start()
         self.assertEqual(app.get(auth=None, token=token), before)
-        self.assertEqual(app.card(person)["votingSessions"][0]["votes"], [vote])
+        self.assertEqual(app.card(person)["votingSessions"][0]["votes"], [vote, second])
 
     def test_ui03_counts_only_own_active_invitations(self):
         app = self.enterContext(application())

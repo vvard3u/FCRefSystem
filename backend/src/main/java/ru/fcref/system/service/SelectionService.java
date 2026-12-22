@@ -67,6 +67,7 @@ public class SelectionService {
     private int blockSequence = 100;
     private int complaintSequence = 100;
     private int votingSessionSequence = 100;
+    private int voteSequence = 100;
 
     @Autowired
     public SelectionService(
@@ -134,6 +135,9 @@ public class SelectionService {
             }
             for (VotingSession session : card.getVotingSessions()) {
                 votingSessionSequence = Math.max(votingSessionSequence, number(session.getId()));
+                for (Vote vote : session.getVotes()) {
+                    voteSequence = Math.max(voteSequence, number(vote.id()));
+                }
             }
             for (BlockRecord block : card.getBlocks()) {
                 blockSequence = Math.max(blockSequence, number(block.getId()));
@@ -144,6 +148,12 @@ public class SelectionService {
         }
         events.clear();
         events.addAll(saved.events());
+        // A delayed withdrawal must never refer to a new vote after restart.
+        for (EventRecord event : events) {
+            if (event.type() == EventType.VOTE_WITHDRAWN) {
+                voteSequence = Math.max(voteSequence, number(event.details().get("voteId").toString()));
+            }
+        }
         needsReload = false;
     }
 
@@ -546,7 +556,8 @@ public class SelectionService {
             throw new BusinessRuleException("VOTE_ALREADY_CAST", "У пользователя уже есть актуальный голос");
         }
 
-        Vote vote = new Vote("vote-" + UUID.randomUUID(), actorUserId, choice, reason.trim(), castAt);
+        voteSequence++;
+        Vote vote = new Vote("vote-" + voteSequence, actorUserId, choice, reason.trim(), castAt);
         session.addVote(vote);
         event(
                 EventType.VOTE_CAST,
