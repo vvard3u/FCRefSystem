@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import ru.fcref.system.config.AppProperties;
 import ru.fcref.system.domain.ActivationResult;
@@ -396,6 +397,9 @@ public class SelectionService {
         UserAccount actor = requireRole(actorUserId, Role.CANDIDATE);
         Candidate candidate = requireCandidate(candidateId);
         ensureCandidateOwnsRecord(actor, candidate);
+        if (candidate.currentStage().filter(stage -> stage.getState() == StageState.EXPIRED).isPresent()) {
+            throw new BusinessRuleException("STAGE_EXPIRED", "Срок сдачи работы истёк");
+        }
         ensureCandidateCanMove(candidate);
         StageProgress current = requireCurrentStage(candidate);
         SelectionStage stage = requireStage(candidate, current.getStageId());
@@ -543,6 +547,31 @@ public class SelectionService {
         return vote;
     }
 
+    @jakarta.annotation.PostConstruct
+    @Scheduled(initialDelay = 60000, fixedDelay = 60000)
+    public synchronized void checkDeadlines() {
+        ensureLoaded();
+        Instant time = now();
+        for (Candidate card : candidates.values()) {
+            if (card.getStatus() == CandidateStatus.VOTING) {
+                card.openVotingSession().filter(vote -> !time.isBefore(vote.getClosesAt()))
+                        .ifPresent(vote -> command(() -> finishVote(card, vote, null)));
+            } else if (card.getStatus() == CandidateStatus.IN_PROGRESS) {
+                StageProgress stage = requireCurrentStage(card);
+                if (stage.getDueAt() != null && !time.isBefore(stage.getDueAt())
+                        && (stage.getState() == StageState.AVAILABLE || stage.getState() == StageState.RETRY)
+                        && requireStage(card, stage.getStageId()).requiresSubmission()) {
+                    command(() -> {
+                        stage.setState(StageState.EXPIRED);
+                        card.setStatus(CandidateStatus.FAILED);
+                        event(EventType.STAGE_EXPIRED, null, card.getId(), stage.getId(), Map.of());
+                        return null;
+                    });
+                }
+            }
+        }
+    }
+
     public synchronized VotingSession closeVote(String actorUserId, String candidateId) {
         return command(() -> doCloseVote(actorUserId, candidateId));
     }
@@ -553,6 +582,10 @@ public class SelectionService {
         ensureCandidateCanMove(candidate);
         VotingSession session = candidate.openVotingSession()
                 .orElseThrow(() -> new BusinessRuleException("VOTE_NOT_OPEN", "По кандидату нет открытого голосования"));
+        return finishVote(candidate, session, actorUserId);
+    }
+
+    private VotingSession finishVote(Candidate candidate, VotingSession session, String actorUserId) {
         long supportCount = session.getVotes().stream()
                 .filter(vote -> vote.choice() == VoteChoice.SUPPORT)
                 .count();

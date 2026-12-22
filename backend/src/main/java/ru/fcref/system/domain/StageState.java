@@ -6,5 +6,6 @@ public enum StageState {
     SUBMITTED,
     PASSED,
     FAILED,
+    EXPIRED,
     RETRY
 }

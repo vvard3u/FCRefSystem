@@ -129,6 +129,45 @@ class SelectionBoundariesIT {
     }
 
     @Test
+    void expiredWorkEndsOnceWithoutAClaimedVerdict() {
+        Invitation link = service.createInvitation("member", "", "late");
+        Candidate card = service.activateInvitation(link.getToken(), "Applicant").candidate();
+        var stage = card.currentStage().orElseThrow();
+        when(clock.instant()).thenReturn(stage.getDueAt().minusSeconds(1));
+        service.checkDeadlines();
+        assertThat(card.getStatus()).isEqualTo(CandidateStatus.IN_PROGRESS);
+        when(clock.instant()).thenReturn(stage.getDueAt());
+        service.checkDeadlines();
+        service.checkDeadlines();
+        assertThat(card.getStatus()).isEqualTo(CandidateStatus.FAILED);
+        assertThat(stage.getVerdict()).isNull();
+        assertThat(service.snapshot().events()).filteredOn(e -> e.type() == EventType.STAGE_EXPIRED).hasSize(1);
+        assertThatThrownBy(() -> service.submitStageResult("c", card.getId(), "late", "late"))
+                .isInstanceOf(BusinessRuleException.class).extracting("code").isEqualTo("STAGE_EXPIRED");
+    }
+
+    @Test
+    void automaticCloseUsesTheVotesOnlyOnceAndSkipsBlockedCards() {
+        Candidate card = voting();
+        VotingSession vote = card.openVotingSession().orElseThrow();
+        service.castVote("reviewer", card.getId(), VoteChoice.SUPPORT, "ok");
+        when(clock.instant()).thenReturn(vote.getClosesAt().minusSeconds(1));
+        service.checkDeadlines();
+        assertThat(card.openVotingSession()).isPresent();
+        service.blockCandidate("admin", card.getId(), "review", "pending");
+        when(clock.instant()).thenReturn(vote.getClosesAt());
+        service.checkDeadlines();
+        assertThat(card.openVotingSession()).isPresent();
+        service.unblockCandidate("admin", card.getId(), "approved");
+        service.checkDeadlines();
+        service.checkDeadlines();
+        assertThat(vote.getAccepted()).isTrue();
+        assertThat(vote.getClosedByUserId()).isNull();
+        assertThat(service.snapshot().events()).filteredOn(e -> e.type() == EventType.VOTE_CLOSED).hasSize(1);
+        assertThatThrownBy(() -> service.closeVote("admin", card.getId())).isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
     void exactCloseTimeRefusesNewVotes() {
         Candidate candidate = voting();
         VotingSession session = candidate.openVotingSession().orElseThrow();

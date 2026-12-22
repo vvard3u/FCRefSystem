@@ -14,11 +14,27 @@ class DeadlineTest(unittest.TestCase):
         app.db.execute("update stage_attempts set started_at=now()-interval '8 days', due_at=now()-interval '1 day'")
         app.start()
         before = app.get()
+        self.assertEqual(app.card(person)["status"], "FAILED")
+        self.assertEqual(app.one("select state, verdict from candidate_stage_progress"), ("EXPIRED", None))
+        self.assertEqual(app.one("select count(*) from selection_events where event_type='STAGE_EXPIRED'"), (1,))
         error = app.submit(person, "late", expected=409)
         self.assertEqual(error["code"], "STAGE_EXPIRED")
         self.assertEqual(app.one("select count(*) from processed_commands where request_id=%s", person.id + "-late"), (0,))
         self.assertEqual(app.one("select count(*) from stage_attempts where submitted_at is not null"), (0,))
         self.assertEqual(app.get(), before)
+
+    def test_expired_vote_closes_once_on_restart(self):
+        app = self.enterContext(application())
+        person = app.ready()
+        app.stop()
+        app.db.execute("update voting_sessions set opened_at=now()-interval '4 days', closes_at=now()-interval '1 day'")
+        for _ in range(2):
+            app.start()
+            self.assertEqual(app.card(person)["status"], "FAILED")
+            self.assertEqual(app.one("select status, accepted, closed_by_user_id from voting_sessions"),
+                             ("CLOSED", False, None))
+            self.assertEqual(app.one("select count(*) from selection_events where event_type='VOTE_CLOSED'"), (1,))
+            app.stop()
 
     def test_retry_uses_its_own_deadline_after_restart(self):
         app = self.enterContext(application())

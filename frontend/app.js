@@ -101,6 +101,7 @@ const eventLabels = {
   REGULATION_CHANGED: 'Изменение регламента',
   STAGE_ASSIGNED: 'Назначение этапа',
   STAGE_RESULT_SUBMITTED: 'Отправка результата',
+  STAGE_EXPIRED: 'Истечение срока сдачи',
   VERDICT_RECORDED: 'Фиксация вердикта',
   VOTE_OPENED: 'Открытие голосования',
   VOTE_CAST: 'Подача голоса',
@@ -629,7 +630,7 @@ function renderStage() {
   const canSubmit = hasRole('CANDIDATE') && candidate.candidateUserId === state.session.id;
   const canVerdict = hasRole('ADMIN') || isAssignedInterviewer(candidate);
   const canPickCandidate = hasRole('ADMIN') || !hasRole('CANDIDATE') || candidatesForView('stage').length > 1;
-  const submitDisabled = !current || ['SUBMITTED', 'PASSED', 'FAILED'].includes(current.state) || candidate.status === 'BLOCKED';
+  const submitDisabled = !current || ['SUBMITTED', 'PASSED', 'FAILED', 'EXPIRED'].includes(current.state) || candidate.status === 'BLOCKED';
   const verdictReady = canRecordVerdict(candidate, current, rule);
 
   return `

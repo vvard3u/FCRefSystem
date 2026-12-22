@@ -132,6 +132,7 @@ public class JdbcSelectionStateRepository implements SelectionStore {
                 startAttempt(progress, event.occurredAt());
             }
             case STAGE_RESULT_SUBMITTED, VERDICT_RECORDED -> saveAttempt(card, rules, event);
+            case STAGE_EXPIRED -> updateProgress(card.currentStage().orElseThrow());
             case VOTE_OPENED -> insertVotingSession(card.getId(), card.openVotingSession().orElseThrow());
             case VOTE_CAST -> {
                 VotingSession vote = card.openVotingSession().orElseThrow();
