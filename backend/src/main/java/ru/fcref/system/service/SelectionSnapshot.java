@@ -12,6 +12,11 @@ public record SelectionSnapshot(
         List<Invitation> invitations,
         List<Candidate> candidates,
         List<SelectionRegulation> regulations,
-        List<EventRecord> events
+        List<EventRecord> events,
+        Integer memberInvitationQuota
 ) {
+    public SelectionSnapshot(List<UserAccount> users, List<Invitation> invitations, List<Candidate> candidates,
+                             List<SelectionRegulation> regulations, List<EventRecord> events) {
+        this(users, invitations, candidates, regulations, events, null);
+    }
 }

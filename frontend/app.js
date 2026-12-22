@@ -340,9 +340,13 @@ function renderNoAvailableViews() {
 }
 
 function renderInvitations() {
-  const ownInvitations = state.snapshot.invitations;
+  const now = Date.now();
+  const ownInvitations = state.snapshot.invitations
+    .filter((invitation) => invitation.authorUserId === state.session.id)
+    .map((invitation) => invitation.status === 'ACTIVE' && Date.parse(invitation.expiresAt) <= now
+      ? { ...invitation, status: 'EXPIRED' } : invitation);
   const activeCount = ownInvitations.filter((invitation) => invitation.status === 'ACTIVE').length;
-  const quota = Math.max(0, 3 - activeCount);
+  const quota = Math.max(0, state.snapshot.memberInvitationQuota - activeCount);
   const lastInvitation = state.lastInvitation;
 
   return `

@@ -214,7 +214,8 @@ public class SelectionService {
                 List.copyOf(regulations.values()),
                 events.stream()
                         .sorted(Comparator.comparing(EventRecord::occurredAt).reversed())
-                        .toList()
+                        .toList(),
+                properties.getMemberInvitationQuota()
         );
     }
 
@@ -240,7 +241,8 @@ public class SelectionService {
                         && !viewer.getId().equals(card.getCandidateUserId()))).toList(),
                 regulations.values().stream().filter(r -> r.isActive() || visibleCandidates.stream()
                         .anyMatch(card -> r.getId().equals(card.getRegulationId()))).toList(),
-                visibleEvents(viewer, visibleCandidateIds, visibleInvitationIds)
+                visibleEvents(viewer, visibleCandidateIds, visibleInvitationIds),
+                properties.getMemberInvitationQuota()
         );
     }
 
