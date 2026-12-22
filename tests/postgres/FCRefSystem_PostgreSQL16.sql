@@ -1,5 +1,5 @@
--- FCRefSystem | SAD 8.4-8.6 | PostgreSQL 16
--- Standalone target model. Load in an empty schema.
+-- Historical PostgreSQL 16 fixture for test_model.py. Load only in an empty test schema.
+-- The current SAD describes backend/src/main/resources/schema.sql from the JAR.
 
 CREATE TABLE app_users (
     id varchar(64) NOT NULL,

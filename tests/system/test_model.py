@@ -8,7 +8,7 @@ import psycopg
 from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[2]
-TARGET = ROOT / "tests/postgres/FCRefSystem_PostgreSQL16.sql"
+LEGACY = ROOT / "tests/postgres/FCRefSystem_PostgreSQL16.sql"
 SUPPLY = ROOT / "backend/src/main/resources/schema.sql"
 
 
@@ -18,7 +18,7 @@ class ModelTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.assertEqual(self.db.info.server_version // 10000, 16, "Run on the PostgreSQL 16 test cluster")
         self.enterContext(self.db.transaction(force_rollback=True))
-        self.install(TARGET)
+        self.install(LEGACY)
 
     def install(self, script):
         schema = sql.Identifier("tp_" + uuid.uuid4().hex)
@@ -99,8 +99,13 @@ class ModelTests(unittest.TestCase):
         expected = self.tables()
         self.install(SUPPLY)
         supplied = self.tables()
-        print(f"DB-01: SAD {len(expected)}, schema.sql {len(supplied)}, missing {sorted(expected - supplied)}")
         self.assertSetEqual(supplied, expected)
+        self.assertEqual(self.rows("select count(*) from information_schema.columns "
+                                   "where table_schema=current_schema()"), [(134,)])
+        self.assertEqual(self.rows("select constraint_type, count(*) from information_schema.table_constraints "
+                                   "where table_schema=current_schema() and constraint_type in ('FOREIGN KEY', 'PRIMARY KEY') "
+                                   "group by constraint_type order by constraint_type"),
+                         [("FOREIGN KEY", 9), ("PRIMARY KEY", 18)])
 
 
 if __name__ == "__main__":
