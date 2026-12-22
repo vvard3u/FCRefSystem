@@ -1,3 +1,19 @@
+-- Only used for isolated H2 test contexts sharing a named in-memory database.
+delete from user_sessions;
+delete from processed_commands;
+delete from stage_task_results;
+delete from selection_stage_tasks;
+delete from stage_verdicts;
+delete from stage_attempts;
+delete from votes;
+delete from voting_sessions;
+delete from complaints;
+delete from block_records;
+delete from candidate_stage_progress;
+delete from candidates;
+delete from invitations;
+delete from selection_stage_rules;
+delete from selection_regulations;
 delete from selection_events;
 
 delete from app_user_roles

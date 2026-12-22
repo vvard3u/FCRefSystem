@@ -9,6 +9,12 @@ const viewDefinitions = [
     id: 'regulation',
     label: 'Регламент',
     title: 'Регламент отбора',
+    roles: ['ADMIN', 'MODERATOR']
+  },
+  {
+    id: 'roles',
+    label: 'Роли',
+    title: 'Управление ролями',
     roles: ['ADMIN']
   },
   {
@@ -40,6 +46,7 @@ const viewDefinitions = [
 const viewRenderers = {
   invitations: renderInvitations,
   regulation: renderRegulation,
+  roles: renderRoles,
   voting: renderVoting,
   blocking: renderBlocking,
   stage: renderStage,
@@ -102,13 +109,18 @@ const eventLabels = {
   CANDIDATE_BLOCKED: 'Блокировка',
   CANDIDATE_UNBLOCKED: 'Снятие блокировки',
   ROLE_ASSIGNED: 'Назначение роли',
-  ROLE_REVOKED: 'Отзыв роли'
+  ROLE_REVOKED: 'Отзыв роли',
+  TASK_CREATED: 'Добавление задания',
+  TASK_ARCHIVED: 'Архивирование задания'
 };
 
+// Discard credentials retained by the old client. Only keep the current session token in this tab.
+localStorage.removeItem('fcRefBasicAuth');
 const state = {
   snapshot: null,
   session: null,
-  auth: localStorage.getItem('fcRefBasicAuth') || '',
+  auth: sessionStorage.getItem('fcRefSession') || '',
+  tasks: [],
   view: 'invitations',
   voteChoice: 'SUPPORT',
   lastInvitation: null,
@@ -144,6 +156,7 @@ async function load() {
 async function loadAuthenticatedState() {
   state.session = await request('/api/session');
   state.snapshot = await request('/api/snapshot');
+  state.tasks = hasRole('ADMIN') || hasRole('MODERATOR') ? await request('/api/tasks') : [];
   normalizeCandidateSelection();
   render();
 }
@@ -174,11 +187,11 @@ async function request(path, options = {}) {
   return response.json();
 }
 
-async function mutate(path, body, label) {
+async function mutate(path, body, label, method = 'POST') {
   try {
     const result = await request(path, {
-      method: 'POST',
-      body: JSON.stringify(body)
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body)
     });
     await loadAuthenticatedState();
     showToast(label);
@@ -253,8 +266,11 @@ function wireAuthPanel() {
     loginForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const form = new FormData(loginForm);
-      setAuth(form.get('username'), form.get('password'));
       try {
+        const credentials = btoa(`${form.get('username')}:${form.get('password')}`);
+        const session = await request('/api/session', { method: 'POST', headers: { Authorization: `Basic ${credentials}` } });
+        state.auth = `Bearer ${session.token}`;
+        sessionStorage.setItem('fcRefSession', state.auth);
         await loadAuthenticatedState();
         showToast('Вход выполнен');
       } catch (error) {
@@ -267,12 +283,15 @@ function wireAuthPanel() {
 
   const logoutButton = document.querySelector('#logout-button');
   if (logoutButton) {
-    logoutButton.addEventListener('click', () => {
-      clearAuth();
-      state.snapshot = null;
-      state.session = null;
-      state.lastInvitation = null;
-      render();
+    logoutButton.addEventListener('click', async () => {
+      try {
+        await request('/api/session', { method: 'DELETE' });
+      } catch (error) {
+        showToast(error.message || 'Не удалось закрыть сеанс на сервере');
+      } finally {
+        clearAuth();
+        render();
+      }
     });
   }
 }
@@ -381,6 +400,7 @@ function invitationLinkCard(invitation) {
 
 function renderRegulation() {
   const regulation = activeRegulation();
+  if (!hasRole('ADMIN')) return renderTaskCatalog(regulation);
   return `
     <section class="grid grid--two">
       <div class="panel">
@@ -406,7 +426,64 @@ function renderRegulation() {
         ${renderRegulationSummary(regulation)}
       </div>
     </section>
+    ${renderTaskCatalog(regulation)}
   `;
+}
+
+function renderTaskCatalog(regulation) {
+  const stages = regulation.stages.filter((stage) => stage.type === 'TASK' && stage.requiresSubmission);
+  const title = (id) => stages.find((stage) => stage.id === id)?.name || id;
+  return `
+    <section class="grid grid--two">
+      <div class="panel">
+        <h2>Задания действующего регламента</h2>
+        ${stages.length ? `<form id="new-task">
+          <label class="field"><span>Этап</span>
+            <select name="stageId">${stages.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('')}</select>
+          </label>
+          <label class="field"><span>Название задания</span><input name="name" required maxlength="255"></label>
+          <label class="field"><span>Условие задания</span><textarea name="description" required></textarea></label>
+          <button class="btn" type="submit">Добавить задание</button>
+        </form>` : '<p>Нет этапов с заданиями и отправкой результата.</p>'}
+      </div>
+      <div class="panel">
+        <h2>Доступные задания</h2>
+        <p>Изменения применяются к новым назначениям. Уже выданное задание остаётся у кандидата.</p>
+        <form id="archive-task">
+          <label class="field"><span>Задание</span>
+            <select name="taskId" required>
+              ${state.tasks.length ? state.tasks.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(title(t.stageId))} · ${escapeHtml(t.name)}</option>`).join('') : '<option value="">Заданий пока нет</option>'}
+            </select>
+          </label>
+          <button type="submit" class="btn" ${state.tasks.length ? '' : 'disabled'}>Архивировать задание</button>
+        </form>
+      </div>
+    </section>`;
+}
+
+function renderRoles() {
+  return `<section class="grid grid--two">
+    <div class="panel">
+      <h2>Изменение прав</h2>
+      <form id="role-form">
+        <label class="field"><span>Учётная запись</span><select name="userId">
+          ${state.snapshot.users.map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.displayName)} (${escapeHtml(u.username)})</option>`).join('')}
+        </select></label>
+        <p id="current-roles"></p>
+        <label class="field"><span>Роль</span><select name="role">
+          ${Object.entries(roleLabels).map(([role, label]) => `<option value="${role}">${label}</option>`).join('')}
+        </select></label>
+        <label class="field"><span>Действие</span><select name="operation">
+          <option value="grant">Назначить</option><option value="revoke">Отозвать</option>
+        </select></label>
+        <button type="submit" class="btn">Изменить роль</button>
+      </form>
+    </div>
+    <div class="panel">
+      <h2>Назначенные роли</h2>
+      ${table(['Пользователь', 'Роли'], state.snapshot.users.map((u) => [escapeHtml(u.username), escapeHtml(roleList(u.roles))]))}
+      <p>Интервьюер назначается на конкретный этап.</p>
+    </div></section>`;
 }
 
 function renderRegulationSummary(regulation) {
@@ -544,7 +621,7 @@ function renderStage() {
     return emptyCandidatePanel();
   }
   const current = currentStage(candidate);
-  const rule = current ? stageRule(current.stageId) : null;
+  const rule = current ? stageRule(candidate.regulationId, current.stageId) : null;
   const canSubmit = hasRole('CANDIDATE') && candidate.candidateUserId === state.session.id;
   const canVerdict = hasRole('ADMIN') || isAssignedInterviewer(candidate);
   const canPickCandidate = hasRole('ADMIN') || !hasRole('CANDIDATE') || candidatesForView('stage').length > 1;
@@ -559,10 +636,13 @@ function renderStage() {
         ${renderStageDetails(current, rule)}
         ${canSubmit ? `
           <form id="stage-result-form">
-            <label class="field">
+            ${current?.tasks?.length ? current.tasks.map((task) => `<label class="field">
+              <span>${escapeHtml(task.name)}</span><p>${escapeHtml(task.description)}</p>
+              <textarea name="task-${escapeHtml(task.id)}" required ${submitDisabled ? 'disabled' : ''}></textarea>
+            </label>`).join('') : `<label class="field">
               <span>Результат выполнения этапа</span>
-              <textarea name="result">Результат этапа подготовлен и отправлен через систему</textarea>
-            </label>
+              <textarea name="result" required ${submitDisabled ? 'disabled' : ''}></textarea>
+            </label>`}
             <button class="btn btn--primary" type="submit" ${submitDisabled ? 'disabled' : ''}>Отправить результат</button>
           </form>
         ` : ''}
@@ -672,10 +752,42 @@ function wireView() {
     });
   }
 
+  const roleForm = document.querySelector('#role-form');
+  if (roleForm) {
+    const updateRoles = () => {
+      const current = state.snapshot.users.find((u) => u.id === roleForm.elements.userId.value);
+      roleForm.querySelector('#current-roles').textContent = `Сейчас назначены роли ${roleList(current.roles) || 'нет'}`;
+    };
+    roleForm.elements.userId.addEventListener('change', updateRoles);
+    updateRoles();
+    roleForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const { userId, role, operation } = roleForm.elements;
+      const grant = operation.value === 'grant';
+      const who = userId.selectedOptions[0].textContent;
+      if (!window.confirm(`${grant ? 'Назначить' : 'Отозвать'} роль «${roleLabels[role.value]}» для ${who}?`)) return;
+      const path = `/api/users/${encodeURIComponent(userId.value)}/roles`;
+      if (grant) mutate(path, { role: role.value }, 'Роль назначена');
+      else mutate(`${path}/${role.value}`, undefined, 'Роль отозвана', 'DELETE');
+    });
+  }
+
+  document.querySelector('#new-task')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    mutate('/api/tasks', Object.fromEntries(new FormData(event.currentTarget)), 'Задание добавлено');
+  });
+  document.querySelector('#archive-task')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const select = event.currentTarget.elements.taskId;
+    if (!window.confirm(`Архивировать задание «${select.selectedOptions[0].textContent}»?`)) return;
+    mutate(`/api/tasks/${encodeURIComponent(select.value)}/archive`, {}, 'Задание перенесено в архив');
+  });
+
   const regulationForm = document.querySelector('#regulation-form');
   if (regulationForm) {
     regulationForm.addEventListener('submit', (event) => {
       event.preventDefault();
+      if (!window.confirm('Активировать новый регламент для последующих регистраций?')) return;
       const form = new FormData(regulationForm);
       mutate('/api/regulations', {
         name: form.get('name'),
@@ -721,6 +833,7 @@ function wireView() {
   const closeVote = document.querySelector('#close-vote');
   if (closeVote) {
     closeVote.addEventListener('click', () => {
+      if (!window.confirm(`Закрыть голосование по кандидатуре «${selectedCandidate('voting').fullName}»?`)) return;
       mutate(`/api/candidates/${selectedCandidate('voting').id}/voting/close`, {}, 'Голосование закрыто');
     });
   }
@@ -741,6 +854,7 @@ function wireView() {
     blockForm.addEventListener('submit', (event) => {
       event.preventDefault();
       const form = new FormData(blockForm);
+      if (!window.confirm(`Заблокировать кандидата «${selectedCandidate('blocking').fullName}»?`)) return;
       mutate(`/api/candidates/${selectedCandidate('blocking').id}/blocks`, {
         category: form.get('category'),
         reason: form.get('reason')
@@ -751,6 +865,7 @@ function wireView() {
   const unblock = document.querySelector('#unblock-candidate');
   if (unblock) {
     unblock.addEventListener('click', () => {
+      if (!window.confirm(`Снять блокировку с кандидата «${selectedCandidate('blocking').fullName}»?`)) return;
       mutate(`/api/candidates/${selectedCandidate('blocking').id}/unblock`, {
         reason: 'Основание снятия блокировки зафиксировано администратором'
       }, 'Блокировка снята');
@@ -764,6 +879,7 @@ function wireView() {
       const form = new FormData(stageForm);
       mutate(`/api/candidates/${selectedCandidate('stage').id}/stage-results`, {
         result: form.get('result'),
+        taskResults: Object.fromEntries([...form].filter(([key]) => key.startsWith('task-')).map(([key, value]) => [key.slice(5), value])),
         requestId: crypto.randomUUID()
       }, 'Результат отправлен');
     });
@@ -782,14 +898,13 @@ function wireView() {
   }
 }
 
-function setAuth(username, password) {
-  state.auth = `Basic ${btoa(`${username}:${password}`)}`;
-  localStorage.setItem('fcRefBasicAuth', state.auth);
-}
-
 function clearAuth() {
   state.auth = '';
-  localStorage.removeItem('fcRefBasicAuth');
+  state.session = null;
+  state.snapshot = null;
+  state.tasks = [];
+  state.lastInvitation = null;
+  sessionStorage.removeItem('fcRefSession');
 }
 
 function hasRole(role) {
@@ -916,8 +1031,9 @@ function activeRegulation() {
   return state.snapshot.regulations.find((regulation) => regulation.active) || state.snapshot.regulations[0];
 }
 
-function stageRule(stageId) {
-  return activeRegulation()?.stages?.find((stage) => stage.id === stageId);
+function stageRule(regulationId, stageId) {
+  const regulation = state.snapshot.regulations.find((item) => item.id === regulationId);
+  return regulation?.stages?.find((stage) => stage.id === stageId);
 }
 
 function readStages() {

@@ -93,4 +93,13 @@ public class VotingSession {
         this.closedByUserId = closedByUserId;
         this.closedAt = closedAt;
     }
+
+    public VotingSession copy() {
+        VotingSession copy = new VotingSession(id, stageId, openedByUserId, openedAt, closesAt, thresholdPercent);
+        copy.votes.addAll(votes);
+        if (status == VoteStatus.CLOSED) {
+            copy.close(accepted, closedByUserId, closedAt);
+        }
+        return copy;
+    }
 }

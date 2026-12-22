@@ -1,6 +1,7 @@
 package ru.fcref.system.domain;
 
 import java.time.Instant;
+import java.util.List;
 
 public class StageProgress {
 
@@ -18,6 +19,15 @@ public class StageProgress {
     private String decidedByUserId;
     private Instant decidedAt;
     private String assignedInterviewerUserId;
+    private List<StageTask> tasks = List.of();
+
+    public List<StageTask> getTasks() {
+        return tasks;
+    }
+
+    public void assignTasks(List<StageTask> tasks) {
+        this.tasks = List.copyOf(tasks);
+    }
 
     public StageProgress(
             String id,
@@ -120,5 +130,20 @@ public class StageProgress {
         this.report = report;
         this.decidedByUserId = decidedByUserId;
         this.decidedAt = decidedAt;
+    }
+
+    public StageProgress view(boolean internal) {
+        StageProgress copy = new StageProgress(id, stageId, stageName, stageType, attemptLimit, state, attemptNumber);
+        copy.assignInterviewer(assignedInterviewerUserId);
+        copy.tasks = tasks;
+        copy.submittedResult = submittedResult;
+        copy.submittedAt = submittedAt;
+        copy.verdict = verdict;
+        copy.decidedAt = decidedAt;
+        if (internal) {
+            copy.report = report;
+            copy.decidedByUserId = decidedByUserId;
+        }
+        return copy;
     }
 }

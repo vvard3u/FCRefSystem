@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import ru.fcref.system.config.AppProperties;
@@ -34,6 +35,8 @@ import ru.fcref.system.domain.SelectionStage;
 import ru.fcref.system.domain.StageProgress;
 import ru.fcref.system.domain.StageState;
 import ru.fcref.system.domain.StageType;
+import ru.fcref.system.domain.StageTask;
+import java.util.stream.Collectors;
 import ru.fcref.system.domain.UserAccount;
 import ru.fcref.system.domain.Verdict;
 import ru.fcref.system.domain.Vote;
@@ -56,7 +59,8 @@ public class SelectionService {
     private int invitationSequence = 100;
     private int candidateSequence = 100;
     private int regulationSequence = 1;
-    private int eventSequence = 1;
+    private final SelectionStore store;
+    private boolean needsReload;
     private int stageProgressSequence = 100;
     private int voteSequence = 100;
     private int blockSequence = 100;
@@ -86,15 +90,127 @@ public class SelectionService {
         this.userDirectory = userDirectory;
         this.clock = clock;
         this.stateRepository = stateRepository;
-        seed();
-        stateRepository.replaceSnapshot(snapshot());
+        this.store = stateRepository instanceof SelectionStore persistent ? persistent : null;
+        if (store == null) {
+            seed();
+            stateRepository.replaceSnapshot(snapshot());
+        } else {
+            restore();
+        }
+    }
+
+    private void restore() {
+        SelectionSnapshot saved = store.load();
+        if (saved.regulations().isEmpty()) {
+            if (!saved.candidates().isEmpty()) {
+                throw new IllegalStateException("Candidates without a regulation. Restore the database from a consistent backup.");
+            }
+            regulations.clear();
+            seed();
+            store.initialize(activeRegulation());
+        } else {
+            regulations.clear();
+            for (SelectionRegulation rule : saved.regulations()) {
+                regulations.put(rule.getId(), rule);
+                regulationSequence = Math.max(regulationSequence, number(rule.getId()));
+            }
+        }
+        invitations.clear();
+        for (Invitation link : saved.invitations()) {
+            invitations.put(link.getId(), link);
+            invitationSequence = Math.max(invitationSequence, number(link.getId()));
+        }
+        candidates.clear();
+        for (Candidate card : saved.candidates()) {
+            if (card.getRegulationId() == null) {
+                // Older rows had no version column. Never silently assign a different stage.
+                card.bindRegulation(legacyRules(card).getId());
+            }
+            candidates.put(card.getId(), card);
+            candidateSequence = Math.max(candidateSequence, number(card.getId()));
+            for (StageProgress stage : card.getStages()) {
+                stageProgressSequence = Math.max(stageProgressSequence, number(stage.getId()));
+            }
+            for (VotingSession session : card.getVotingSessions()) {
+                votingSessionSequence = Math.max(votingSessionSequence, number(session.getId()));
+                for (Vote vote : session.getVotes()) {
+                    voteSequence = Math.max(voteSequence, number(vote.id()));
+                }
+            }
+            for (BlockRecord block : card.getBlocks()) {
+                blockSequence = Math.max(blockSequence, number(block.getId()));
+            }
+            for (Complaint complaint : card.getComplaints()) {
+                complaintSequence = Math.max(complaintSequence, number(complaint.id()));
+            }
+        }
+        events.clear();
+        events.addAll(saved.events());
+        needsReload = false;
+    }
+
+    private static int number(String id) {
+        String tail = id.substring(id.lastIndexOf('-') + 1);
+        return tail.matches("[0-9]{1,9}") ? Integer.parseInt(tail) : 0;
+    }
+
+    private SelectionRegulation legacyRules(Candidate card) {
+        return regulations.values().stream()
+                .filter(r -> !r.getCreatedAt().isAfter(card.getRegisteredAt()))
+                .filter(r -> card.getStages().stream().allMatch(p -> r.getStages().stream().anyMatch(s ->
+                        s.id().equals(p.getStageId()) && s.name().equals(p.getStageName())
+                                && s.type() == p.getStageType() && s.attemptLimit() == p.getAttemptLimit())))
+                .max(Comparator.comparing(SelectionRegulation::getCreatedAt).thenComparingInt(r -> number(r.getId())))
+                .orElseThrow(() -> new IllegalStateException("No matching regulation for " + card.getId()));
+    }
+
+    private void ensureLoaded() {
+        if (needsReload) {
+            restore();
+        }
+    }
+
+    // The synchronized caller keeps the monitor until the transaction has actually committed.
+    private <T> T command(Supplier<T> operation) {
+        if (store == null) {
+            return operation.get();
+        }
+        ensureLoaded();
+        try {
+            return store.transact(operation);
+        } catch (RuntimeException failure) {
+            // The transaction has rolled back. Never let a reader see the discarded changes.
+            needsReload = true;
+            throw failure;
+        }
+    }
+
+    private String previous(String scope, String requestId, String payload) {
+        if (requestId == null || requestId.isBlank()) {
+            return null;
+        }
+        if (requestId.length() > 128) {
+            throw new BusinessRuleException("VALIDATION_REQUEST_ID", "Слишком длинный идентификатор команды");
+        }
+        return store == null ? idempotencyIndex.get(scope + ":" + requestId) : store.replay(scope, requestId, payload);
+    }
+
+    private void remember(String scope, String requestId, String payload, String result) {
+        if (requestId != null && !requestId.isBlank()) {
+            if (store == null) {
+                idempotencyIndex.put(scope + ":" + requestId, result);
+            } else {
+                store.remember(scope, requestId, payload, result, now());
+            }
+        }
     }
 
     public synchronized SelectionSnapshot snapshot() {
+        ensureLoaded();
         return new SelectionSnapshot(
                 userDirectory.listUsers(),
                 List.copyOf(invitations.values()),
-                List.copyOf(candidates.values()),
+                candidates.values().stream().map(c -> c.view(true)).toList(),
                 List.copyOf(regulations.values()),
                 events.stream()
                         .sorted(Comparator.comparing(EventRecord::occurredAt).reversed())
@@ -103,6 +219,7 @@ public class SelectionService {
     }
 
     public synchronized SelectionSnapshot snapshotFor(UserAccount viewer) {
+        ensureLoaded();
         if (viewer.hasRole(Role.ADMIN)) {
             return snapshot();
         }
@@ -119,35 +236,39 @@ public class SelectionService {
         return new SelectionSnapshot(
                 visibleUsers(viewer, visibleCandidates, visibleInvitations),
                 visibleInvitations,
-                visibleCandidates,
-                List.of(activeRegulation()),
+                visibleCandidates.stream().map(card -> card.view(viewer.hasRole(Role.PRIVILEGED_MEMBER)
+                        && !viewer.getId().equals(card.getCandidateUserId()))).toList(),
+                regulations.values().stream().filter(r -> r.isActive() || visibleCandidates.stream()
+                        .anyMatch(card -> r.getId().equals(card.getRegulationId()))).toList(),
                 visibleEvents(viewer, visibleCandidateIds, visibleInvitationIds)
         );
     }
 
     public synchronized Invitation createInvitation(String actorUserId, String comment, String requestId) {
+        return command(() -> doCreateInvitation(actorUserId, comment, requestId));
+    }
+
+    private Invitation doCreateInvitation(String actorUserId, String comment, String requestId) {
         UserAccount actor = requireRole(actorUserId, Role.MEMBER);
-        if (requestId != null && !requestId.isBlank()) {
-            String key = "invitation:" + actor.getId() + ":" + requestId;
-            String existingId = idempotencyIndex.get(key);
-            if (existingId != null) {
-                return requireInvitation(existingId);
-            }
+        String scope = "invitation:" + actor.getId();
+        String existingId = previous(scope, requestId, normalizeOptional(comment));
+        if (existingId != null) {
+            return requireInvitation(existingId);
         }
 
+        Instant now = now();
         long usedQuota = invitations.values().stream()
                 .filter(invitation -> invitation.getAuthorUserId().equals(actor.getId()))
-                .filter(invitation -> invitation.getStatus() == InvitationStatus.ACTIVE)
+                .filter(invitation -> invitation.getStatus() == InvitationStatus.ACTIVE && now.isBefore(invitation.getExpiresAt()))
                 .count();
         if (usedQuota >= properties.getMemberInvitationQuota()) {
             throw new BusinessRuleException("INVITATION_QUOTA_EXHAUSTED", "У участника нет доступной квоты приглашений");
         }
 
-        Instant now = now();
         invitationSequence++;
         Invitation invitation = new Invitation(
                 "inv-" + invitationSequence,
-                "bk-" + invitationSequence,
+                UUID.randomUUID().toString(),
                 actor.getId(),
                 normalizeOptional(comment),
                 now,
@@ -155,14 +276,16 @@ public class SelectionService {
                 InvitationStatus.ACTIVE
         );
         invitations.put(invitation.getId(), invitation);
-        if (requestId != null && !requestId.isBlank()) {
-            idempotencyIndex.put("invitation:" + actor.getId() + ":" + requestId, invitation.getId());
-        }
-        event(EventType.INVITATION_CREATED, actor.getId(), null, invitation.getId(), Map.of("token", invitation.getToken()));
+        remember(scope, requestId, normalizeOptional(comment), invitation.getId());
+        event(EventType.INVITATION_CREATED, actor.getId(), null, invitation.getId(), Map.of());
         return invitation;
     }
 
     public synchronized ActivationResult activateInvitation(String token, String fullName) {
+        return command(() -> doActivateInvitation(token, fullName));
+    }
+
+    private ActivationResult doActivateInvitation(String token, String fullName) {
         Invitation invitation = invitations.values().stream()
                 .filter(value -> value.getToken().equals(token))
                 .findFirst()
@@ -172,7 +295,7 @@ public class SelectionService {
         if (invitation.getStatus() != InvitationStatus.ACTIVE) {
             throw new BusinessRuleException("INVITATION_NOT_ACTIVE", "Приглашение уже использовано, отменено или истекло");
         }
-        if (invitation.getExpiresAt().isBefore(now)) {
+        if (!now.isBefore(invitation.getExpiresAt())) {
             invitation.setStatus(InvitationStatus.EXPIRED);
             throw new BusinessRuleException("INVITATION_EXPIRED", "Срок действия приглашения истек");
         }
@@ -201,19 +324,29 @@ public class SelectionService {
                 CandidateStatus.IN_PROGRESS,
                 firstStage.id()
         );
+        candidate.bindRegulation(regulation.getId());
         StageProgress firstProgress = progressFrom(firstStage, StageState.AVAILABLE, 1);
         assignRandomInterviewer(candidate, firstProgress);
         candidate.getStages().add(firstProgress);
         candidates.put(candidate.getId(), candidate);
         invitation.activate(candidate.getId(), now);
 
-        event(EventType.INVITATION_ACTIVATED, null, candidate.getId(), invitation.getId(), Map.of("token", token));
+        event(EventType.INVITATION_ACTIVATED, null, candidate.getId(), invitation.getId(), Map.of());
         event(EventType.CANDIDATE_REGISTERED, null, candidate.getId(), candidate.getId(), Map.of("fullName", candidate.getFullName()));
         event(EventType.STAGE_ASSIGNED, null, candidate.getId(), firstStage.id(), stageAssignedDetails(firstStage, firstProgress));
         return new ActivationResult(candidate, candidateUsername, candidatePassword);
     }
 
     public synchronized SelectionRegulation createRegulation(
+            String actorUserId,
+            String name,
+            String description,
+            List<SelectionStage> stages
+    ) {
+        return command(() -> doCreateRegulation(actorUserId, name, description, stages));
+    }
+
+    private SelectionRegulation doCreateRegulation(
             String actorUserId,
             String name,
             String description,
@@ -246,18 +379,34 @@ public class SelectionService {
     }
 
     public synchronized StageProgress submitStageResult(String actorUserId, String candidateId, String result, String requestId) {
+        return submitStageResult(actorUserId, candidateId, result, requestId, Map.of());
+    }
+
+    public synchronized StageProgress submitStageResult(String actorUserId, String candidateId, String result,
+                                                         String requestId, Map<String, String> answers) {
+        return command(() -> doSubmitStageResult(actorUserId, candidateId, result, requestId, answers == null ? Map.of() : answers));
+    }
+
+    private StageProgress doSubmitStageResult(String actorUserId, String candidateId, String result,
+                                               String requestId, Map<String, String> answers) {
         UserAccount actor = requireRole(actorUserId, Role.CANDIDATE);
-        requireText(result, "result", "Результат этапа обязателен");
         Candidate candidate = requireCandidate(candidateId);
         ensureCandidateOwnsRecord(actor, candidate);
         ensureCandidateCanMove(candidate);
         StageProgress current = requireCurrentStage(candidate);
-        SelectionStage stage = requireActiveStage(current.getStageId());
-        if (requestId != null && !requestId.isBlank()) {
-            String key = "stage-result:" + candidate.getId() + ":" + current.getStageId() + ":" + requestId;
-            if (idempotencyIndex.containsKey(key)) {
-                return current;
-            }
+        SelectionStage stage = requireStage(candidate, current.getStageId());
+        if (!answers.keySet().equals(current.getTasks().stream().map(StageTask::id).collect(Collectors.toSet()))) {
+            throw new BusinessRuleException("VALIDATION_ANSWERS", "Нужен один ответ на каждое назначенное задание");
+        }
+        if (!answers.isEmpty()) {
+            answers.values().forEach(answer -> requireText(answer, "answer", "Ответ на задание обязателен"));
+            result = current.getTasks().stream().map(t -> t.name() + ": " + answers.get(t.id()).trim())
+                    .collect(Collectors.joining("\n"));
+        }
+        requireText(result, "result", "Результат этапа обязателен");
+        String scope = "stage-result:" + candidate.getId() + ":" + current.getStageId();
+        if (previous(scope, requestId, result.trim()) != null) {
+            return current;
         }
         if (!stage.requiresSubmission()) {
             throw new BusinessRuleException("STAGE_DOES_NOT_ACCEPT_RESULT", "Текущий этап не принимает результат через систему");
@@ -265,10 +414,7 @@ public class SelectionService {
         if (current.getState() != StageState.AVAILABLE && current.getState() != StageState.RETRY) {
             throw new BusinessRuleException("STAGE_NOT_AVAILABLE", "Текущий этап недоступен для отправки результата");
         }
-        if (requestId != null && !requestId.isBlank()) {
-            String key = "stage-result:" + candidate.getId() + ":" + current.getStageId() + ":" + requestId;
-            idempotencyIndex.put(key, current.getId());
-        }
+        remember(scope, requestId, result.trim(), current.getId());
         current.submit(result.trim(), now());
         candidate.setStatus(CandidateStatus.IN_REVIEW);
         event(
@@ -278,18 +424,27 @@ public class SelectionService {
                 current.getId(),
                 Map.of("stageName", current.getStageName(), "attempt", current.getAttemptNumber())
         );
+        if (store != null) {
+            store.tasks().saveAnswers(current, answers);
+        }
         return current;
     }
 
     public synchronized StageProgress recordVerdict(String actorUserId, String candidateId, Verdict verdict, String report) {
+        return command(() -> doRecordVerdict(actorUserId, candidateId, verdict, report));
+    }
+
+    private StageProgress doRecordVerdict(String actorUserId, String candidateId, Verdict verdict, String report) {
         UserAccount actor = requireUser(actorUserId);
-        Objects.requireNonNull(verdict, "verdict");
+        if (verdict == null) {
+            throw new BusinessRuleException("VALIDATION_VERDICT", "Не указан вердикт");
+        }
         requireText(report, "report", "Отчет по вердикту обязателен");
         Candidate candidate = requireCandidate(candidateId);
         ensureCandidateCanMove(candidate);
         StageProgress current = requireCurrentStage(candidate);
         requireAssignedInterviewerOrAdmin(actor, current);
-        SelectionStage stage = requireActiveStage(current.getStageId());
+        SelectionStage stage = requireStage(candidate, current.getStageId());
         ensureStageReadyForVerdict(current, stage);
         current.decide(verdict, report.trim(), actorUserId, now());
 
@@ -316,6 +471,10 @@ public class SelectionService {
     }
 
     public synchronized VotingSession openVote(String actorUserId, String candidateId) {
+        return command(() -> doOpenVote(actorUserId, candidateId));
+    }
+
+    private VotingSession doOpenVote(String actorUserId, String candidateId) {
         requireRole(actorUserId, Role.ADMIN);
         Candidate candidate = requireCandidate(candidateId);
         ensureCandidateCanMove(candidate);
@@ -328,18 +487,29 @@ public class SelectionService {
     }
 
     public synchronized Vote castVote(String actorUserId, String candidateId, VoteChoice choice, String reason) {
+        return command(() -> doCastVote(actorUserId, candidateId, choice, reason));
+    }
+
+    private Vote doCastVote(String actorUserId, String candidateId, VoteChoice choice, String reason) {
         requireRole(actorUserId, Role.PRIVILEGED_MEMBER);
-        Objects.requireNonNull(choice, "choice");
+        if (choice == null) {
+            throw new BusinessRuleException("VALIDATION_CHOICE", "Не указан вариант голоса");
+        }
         requireText(reason, "reason", "Пояснение голоса обязательно");
         Candidate candidate = requireCandidate(candidateId);
+        ensureCandidateCanMove(candidate);
         VotingSession session = candidate.openVotingSession()
                 .orElseThrow(() -> new BusinessRuleException("VOTE_NOT_OPEN", "По кандидату нет открытого голосования"));
+        Instant castAt = now();
+        if (!castAt.isBefore(session.getClosesAt())) {
+            throw new BusinessRuleException("VOTE_EXPIRED", "Срок голосования истёк");
+        }
         if (session.hasVoteFrom(actorUserId)) {
             throw new BusinessRuleException("VOTE_ALREADY_CAST", "У пользователя уже есть актуальный голос");
         }
 
         voteSequence++;
-        Vote vote = new Vote("vote-" + voteSequence, actorUserId, choice, reason.trim(), now());
+        Vote vote = new Vote("vote-" + voteSequence, actorUserId, choice, reason.trim(), castAt);
         session.addVote(vote);
         event(
                 EventType.VOTE_CAST,
@@ -352,8 +522,13 @@ public class SelectionService {
     }
 
     public synchronized VotingSession closeVote(String actorUserId, String candidateId) {
+        return command(() -> doCloseVote(actorUserId, candidateId));
+    }
+
+    private VotingSession doCloseVote(String actorUserId, String candidateId) {
         requireRole(actorUserId, Role.ADMIN);
         Candidate candidate = requireCandidate(candidateId);
+        ensureCandidateCanMove(candidate);
         VotingSession session = candidate.openVotingSession()
                 .orElseThrow(() -> new BusinessRuleException("VOTE_NOT_OPEN", "По кандидату нет открытого голосования"));
         long supportCount = session.getVotes().stream()
@@ -382,6 +557,10 @@ public class SelectionService {
     }
 
     public synchronized Complaint createComplaint(String actorUserId, String candidateId, String reason) {
+        return command(() -> doCreateComplaint(actorUserId, candidateId, reason));
+    }
+
+    private Complaint doCreateComplaint(String actorUserId, String candidateId, String reason) {
         requireRole(actorUserId, Role.PRIVILEGED_MEMBER);
         requireText(reason, "reason", "Причина жалобы обязательна");
         Candidate candidate = requireCandidate(candidateId);
@@ -393,6 +572,10 @@ public class SelectionService {
     }
 
     public synchronized BlockRecord blockCandidate(String actorUserId, String candidateId, String category, String reason) {
+        return command(() -> doBlockCandidate(actorUserId, candidateId, category, reason));
+    }
+
+    private BlockRecord doBlockCandidate(String actorUserId, String candidateId, String category, String reason) {
         UserAccount actor = requireUser(actorUserId);
         requireText(category, "category", "Категория блокировки обязательна");
         requireText(reason, "reason", "Причина блокировки обязательна");
@@ -401,10 +584,11 @@ public class SelectionService {
         if (candidate.getStatus() == CandidateStatus.BLOCKED) {
             throw new BusinessRuleException("CANDIDATE_ALREADY_BLOCKED", "Кандидат уже заблокирован");
         }
+        ensureCandidateCanMove(candidate);
         blockSequence++;
         BlockRecord block = new BlockRecord("block-" + blockSequence, actorUserId, category.trim(), reason.trim(), now());
         candidate.getBlocks().add(block);
-        candidate.setStatus(CandidateStatus.BLOCKED);
+        candidate.suspend(candidate.getStatus());
         event(
                 EventType.CANDIDATE_BLOCKED,
                 actorUserId,
@@ -416,13 +600,17 @@ public class SelectionService {
     }
 
     public synchronized BlockRecord unblockCandidate(String actorUserId, String candidateId, String reason) {
+        return command(() -> doUnblockCandidate(actorUserId, candidateId, reason));
+    }
+
+    private BlockRecord doUnblockCandidate(String actorUserId, String candidateId, String reason) {
         requireRole(actorUserId, Role.ADMIN);
         requireText(reason, "reason", "Причина снятия блокировки обязательна");
         Candidate candidate = requireCandidate(candidateId);
         BlockRecord block = candidate.activeBlock()
                 .orElseThrow(() -> new BusinessRuleException("CANDIDATE_NOT_BLOCKED", "У кандидата нет активной блокировки"));
         block.resolve(actorUserId, reason.trim(), now());
-        candidate.setStatus(CandidateStatus.IN_PROGRESS);
+        candidate.resume();
         event(
                 EventType.CANDIDATE_UNBLOCKED,
                 actorUserId,
@@ -434,19 +622,78 @@ public class SelectionService {
     }
 
     public synchronized UserAccount assignRole(String actorUserId, String targetUserId, Role role) {
+        return command(() -> doAssignRole(actorUserId, targetUserId, role));
+    }
+
+    private UserAccount doAssignRole(String actorUserId, String targetUserId, Role role) {
         requireRole(actorUserId, Role.ADMIN);
-        Objects.requireNonNull(role, "role");
+        if (role == null) {
+            throw new BusinessRuleException("VALIDATION_ROLE", "Не указана роль");
+        }
+        if (requireUser(targetUserId).hasRole(role)) {
+            throw new BusinessRuleException("ROLE_ALREADY_ASSIGNED", "Роль уже назначена");
+        }
         UserAccount target = userDirectory.assignRole(targetUserId, role);
         event(EventType.ROLE_ASSIGNED, actorUserId, null, target.getId(), Map.of("role", role.name()));
         return target;
     }
 
     public synchronized UserAccount revokeRole(String actorUserId, String targetUserId, Role role) {
+        return command(() -> doRevokeRole(actorUserId, targetUserId, role));
+    }
+
+    private UserAccount doRevokeRole(String actorUserId, String targetUserId, Role role) {
         requireRole(actorUserId, Role.ADMIN);
-        Objects.requireNonNull(role, "role");
+        if (role == null) {
+            throw new BusinessRuleException("VALIDATION_ROLE", "Не указана роль");
+        }
+        if (actorUserId.equals(targetUserId) && role == Role.ADMIN) {
+            throw new BusinessRuleException("ACCESS_DENIED", "Нельзя отозвать собственное право администратора");
+        }
+        if (!requireUser(targetUserId).hasRole(role)) {
+            throw new BusinessRuleException("ROLE_NOT_ASSIGNED", "Роль не назначена");
+        }
         UserAccount target = userDirectory.revokeRole(targetUserId, role);
         event(EventType.ROLE_REVOKED, actorUserId, null, target.getId(), Map.of("role", role.name()));
         return target;
+    }
+
+    private void requireTaskManager(String actorId) {
+        UserAccount user = requireUser(actorId);
+        if (!user.hasRole(Role.ADMIN) && !user.hasRole(Role.MODERATOR)) {
+            throw new BusinessRuleException("ACCESS_DENIED", "Недостаточно прав для управления заданиями");
+        }
+    }
+
+    public synchronized List<StageTask> tasks(String actorId) {
+        ensureLoaded();
+        requireTaskManager(actorId);
+        return store.tasks().active(activeRegulation().getId());
+    }
+
+    public synchronized StageTask createTask(String actorId, String stageId, String name, String description) {
+        return command(() -> {
+            requireTaskManager(actorId);
+            requireText(name, "name", "Не указано название задания");
+            requireText(description, "description", "Не указано условие задания");
+            SelectionRegulation rules = activeRegulation();
+            if (name.length() > 255 || rules.getStages().stream().noneMatch(s ->
+                    s.id().equals(stageId) && s.type() == StageType.TASK && s.requiresSubmission())) {
+                throw new BusinessRuleException("VALIDATION_TASK", "Проверьте этап и название задания");
+            }
+            StageTask saved = store.tasks().add(rules.getId(), stageId, name, description);
+            event(EventType.TASK_CREATED, actorId, null, saved.id(), Map.of("stageId", stageId));
+            return saved;
+        });
+    }
+
+    public synchronized String archiveTask(String actorId, String taskId) {
+        return command(() -> {
+            requireTaskManager(actorId);
+            store.tasks().archive(activeRegulation().getId(), taskId);
+            event(EventType.TASK_ARCHIVED, actorId, null, taskId, Map.of());
+            return taskId;
+        });
     }
 
     private List<Candidate> visibleCandidates(UserAccount viewer) {
@@ -523,10 +770,12 @@ public class SelectionService {
             Set<String> visibleCandidateIds,
             Set<String> visibleInvitationIds
     ) {
-        if (viewer.hasRole(Role.PRIVILEGED_MEMBER)) {
+        Candidate subject = candidates.get(event.candidateId());
+        if (viewer.hasRole(Role.PRIVILEGED_MEMBER) && (subject == null || !viewer.getId().equals(subject.getCandidateUserId()))) {
             return true;
         }
-        if (viewer.hasRole(Role.CANDIDATE) && isInternalCandidateEvent(event.type())) {
+        if (isInternalCandidateEvent(event.type()) || event.type() == EventType.CANDIDATE_BLOCKED
+                || event.type() == EventType.CANDIDATE_UNBLOCKED || event.type() == EventType.VERDICT_RECORDED) {
             return false;
         }
         return viewer.getId().equals(event.actorUserId())
@@ -589,6 +838,10 @@ public class SelectionService {
 
     private void assignRandomInterviewer(Candidate candidate, StageProgress progress) {
         progress.assignInterviewer(selectRandomInterviewerUserId(candidate));
+        if (store != null && progress.getStageType() == StageType.TASK) {
+            progress.assignTasks(store.tasks().active(candidate.getRegulationId()).stream()
+                    .filter(t -> t.stageId().equals(progress.getStageId())).toList());
+        }
     }
 
     private String selectRandomInterviewerUserId(Candidate candidate) {
@@ -646,7 +899,7 @@ public class SelectionService {
             throw new BusinessRuleException("STAGE_NOT_READY_FOR_VOTING", "Этап должен быть пройден до открытия голосования");
         }
 
-        SelectionStage stage = requireActiveStage(current.getStageId());
+        SelectionStage stage = requireStage(candidate, current.getStageId());
         int threshold = stage.thresholdPercent() != null ? stage.thresholdPercent() : 60;
         candidate.setStatus(CandidateStatus.VOTING);
         VotingSession session = createVotingSession(actorUserId, current.getStageId(), threshold);
@@ -656,7 +909,7 @@ public class SelectionService {
     }
 
     private void advanceCandidate(Candidate candidate, String actorUserId) {
-        List<SelectionStage> stages = activeRegulation().getStages();
+        List<SelectionStage> stages = regulationOf(candidate).getStages();
         int currentIndex = -1;
         for (int i = 0; i < stages.size(); i++) {
             if (stages.get(i).id().equals(candidate.getCurrentStageId())) {
@@ -774,6 +1027,9 @@ public class SelectionService {
         }
         List<String> stageIds = new ArrayList<>();
         for (SelectionStage stage : stages) {
+            if (stage == null) {
+                throw new BusinessRuleException("REGULATION_INVALID_STAGE", "Этап не задан");
+            }
             requireText(stage.id(), "stage.id", "Идентификатор этапа обязателен");
             requireText(stage.name(), "stage.name", "Название этапа обязательно");
             if (stageIds.contains(stage.id())) {
@@ -828,11 +1084,19 @@ public class SelectionService {
                 .orElseThrow(() -> new BusinessRuleException("CURRENT_STAGE_NOT_FOUND", "Текущий этап кандидата не найден"));
     }
 
-    private SelectionStage requireActiveStage(String stageId) {
-        return activeRegulation().getStages().stream()
+    private SelectionRegulation regulationOf(Candidate candidate) {
+        SelectionRegulation regulation = regulations.get(candidate.getRegulationId());
+        if (regulation == null) {
+            throw new BusinessRuleException("REGULATION_NOT_FOUND", "Регламент кандидата не найден");
+        }
+        return regulation;
+    }
+
+    private SelectionStage requireStage(Candidate candidate, String stageId) {
+        return regulationOf(candidate).getStages().stream()
                 .filter(stage -> stage.id().equals(stageId))
                 .findFirst()
-                .orElseThrow(() -> new BusinessRuleException("STAGE_NOT_FOUND", "Этап не найден в активном регламенте"));
+                .orElseThrow(() -> new BusinessRuleException("STAGE_NOT_FOUND", "Этап не найден в регламенте кандидата"));
     }
 
     private SelectionRegulation activeRegulation() {
@@ -840,16 +1104,6 @@ public class SelectionService {
                 .filter(SelectionRegulation::isActive)
                 .findFirst()
                 .orElseThrow(() -> new BusinessRuleException("ACTIVE_REGULATION_NOT_FOUND", "Активный регламент не найден"));
-    }
-
-    private int stageOrder(String stageId) {
-        List<SelectionStage> stages = activeRegulation().getStages();
-        for (int i = 0; i < stages.size(); i++) {
-            if (stages.get(i).id().equals(stageId)) {
-                return i;
-            }
-        }
-        return Integer.MAX_VALUE;
     }
 
     private UserAccount requireRole(String actorUserId, Role role) {
@@ -882,7 +1136,6 @@ public class SelectionService {
     }
 
     private void event(EventType type, String actorUserId, String candidateId, String aggregateId, Map<String, Object> details) {
-        eventSequence++;
         EventRecord event = new EventRecord(
                 "event-" + UUID.randomUUID(),
                 type,
@@ -893,8 +1146,14 @@ public class SelectionService {
                 now()
         );
         events.add(event);
-        stateRepository.recordEvent(event);
-        stateRepository.replaceSnapshot(snapshot());
+        if (store == null) {
+            stateRepository.recordEvent(event);
+            stateRepository.replaceSnapshot(snapshot());
+        } else {
+            Candidate card = candidates.get(candidateId);
+            SelectionRegulation rules = card == null ? regulations.get(aggregateId) : regulationOf(card);
+            store.saveChange(event, card, invitations.get(aggregateId), rules);
+        }
     }
 
     private String generatePassword() {

@@ -1,6 +1,8 @@
 package ru.fcref.system.api;
 
 import java.util.List;
+import java.util.Map;
+import ru.fcref.system.domain.StageTask;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -72,7 +74,8 @@ public class SelectionController {
             @RequestBody SubmitStageResultRequest request,
             Authentication authentication
     ) {
-        return service.submitStageResult(actorUserId(authentication), candidateId, request.result(), request.requestId());
+        return service.submitStageResult(actorUserId(authentication), candidateId, request.result(),
+                request.requestId(), request.taskResults()).view(false);
     }
 
     @PostMapping("/candidates/{candidateId}/verdicts")
@@ -171,7 +174,25 @@ public class SelectionController {
     ) {
     }
 
-    public record SubmitStageResultRequest(String result, String requestId) {
+    @GetMapping("/tasks")
+    public List<StageTask> tasks(Authentication authentication) {
+        return service.tasks(actorUserId(authentication));
+    }
+
+    @PostMapping("/tasks")
+    public StageTask addTask(@RequestBody TaskRequest request, Authentication authentication) {
+        return service.createTask(actorUserId(authentication), request.stageId(), request.name(), request.description());
+    }
+
+    @PostMapping("/tasks/{taskId}/archive")
+    public Map<String, String> archiveTask(@PathVariable String taskId, Authentication authentication) {
+        return Map.of("archived", service.archiveTask(actorUserId(authentication), taskId));
+    }
+
+    public record TaskRequest(String stageId, String name, String description) {
+    }
+
+    public record SubmitStageResultRequest(String result, String requestId, Map<String, String> taskResults) {
     }
 
     public record RecordVerdictRequest(Verdict verdict, String report) {

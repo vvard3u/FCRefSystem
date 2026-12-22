@@ -65,4 +65,12 @@ public class BlockRecord {
         this.resolutionReason = resolutionReason;
         this.resolvedAt = resolvedAt;
     }
+
+    public BlockRecord copy() {
+        BlockRecord copy = new BlockRecord(id, actorUserId, category, reason, createdAt);
+        if (!active) {
+            copy.resolve(resolvedByUserId, resolutionReason, resolvedAt);
+        }
+        return copy;
+    }
 }

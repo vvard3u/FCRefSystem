@@ -2,7 +2,8 @@ package ru.fcref.system.service;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
@@ -27,12 +28,22 @@ public class JdbcUserDirectory implements UserDirectory {
 
     @Override
     public List<UserAccount> listUsers() {
-        return jdbcTemplate.query(
-                        "select id, username, display_name from app_users where enabled = true",
-                        this::mapUser
-                ).stream()
-                .sorted(Comparator.comparing(UserAccount::getDisplayName))
-                .toList();
+        Map<String, UserAccount> users = new LinkedHashMap<>();
+        jdbcTemplate.query("""
+                select u.id, u.username, u.display_name, r.role
+                from app_users u left join app_user_roles r on r.user_id=u.id
+                where u.enabled=true order by u.display_name, u.id, r.role
+                """, row -> {
+                    String id = row.getString("id");
+                    if (!users.containsKey(id)) {
+                        users.put(id, new UserAccount(id, row.getString("username"), row.getString("display_name"), Set.of()));
+                    }
+                    String role = row.getString("role");
+                    if (role != null) {
+                        users.get(id).assignRole(Role.valueOf(role));
+                    }
+                });
+        return List.copyOf(users.values());
     }
 
     @Override

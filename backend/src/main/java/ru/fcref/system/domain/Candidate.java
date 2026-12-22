@@ -15,6 +15,45 @@ public class Candidate {
     private final Instant registeredAt;
     private CandidateStatus status;
     private String currentStageId;
+    private String regulationId;
+    private CandidateStatus statusBeforeBlock;
+
+    public String getRegulationId() {
+        return regulationId;
+    }
+
+    public void bindRegulation(String id) {
+        if (regulationId != null && !regulationId.equals(id)) {
+            throw new IllegalStateException("Cannot replace the assigned regulation");
+        }
+        regulationId = id;
+    }
+
+    public void suspend(CandidateStatus previous) {
+        statusBeforeBlock = previous;
+        status = CandidateStatus.BLOCKED;
+    }
+
+    public CandidateStatus previousStatus() {
+        return statusBeforeBlock;
+    }
+
+    public void resume() {
+        status = statusBeforeBlock == null ? CandidateStatus.IN_PROGRESS : statusBeforeBlock;
+        statusBeforeBlock = null;
+    }
+
+    public Candidate view(boolean internal) {
+        Candidate copy = new Candidate(id, fullName, candidateUserId, invitationId, invitedByUserId, registeredAt, status, currentStageId);
+        copy.bindRegulation(regulationId);
+        stages.forEach(stage -> copy.stages.add(stage.view(internal)));
+        if (internal) {
+            votingSessions.forEach(session -> copy.votingSessions.add(session.copy()));
+            copy.complaints.addAll(complaints);
+            blocks.forEach(block -> copy.blocks.add(block.copy()));
+        }
+        return copy;
+    }
     private final List<StageProgress> stages = new ArrayList<>();
     private final List<VotingSession> votingSessions = new ArrayList<>();
     private final List<Complaint> complaints = new ArrayList<>();
