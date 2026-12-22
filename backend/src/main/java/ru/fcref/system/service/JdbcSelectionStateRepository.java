@@ -115,7 +115,7 @@ public class JdbcSelectionStateRepository implements SelectionStore {
                 if (card.getStages().size() > 1) {
                     insertStageProgress(card.getId(), progress);
                 }
-                startAttempt(progress, rules, event.occurredAt());
+                startAttempt(progress, event.occurredAt());
             }
             case STAGE_RESULT_SUBMITTED, VERDICT_RECORDED -> saveAttempt(card, rules, event);
             case VOTE_OPENED -> insertVotingSession(card.getId(), card.openVotingSession().orElseThrow());
@@ -157,13 +157,11 @@ public class JdbcSelectionStateRepository implements SelectionStore {
                 timestamp(stage.getDecidedAt()), stage.getAssignedInterviewerUserId(), stage.getId());
     }
 
-    private void startAttempt(StageProgress stage, SelectionRegulation rules, Instant start) {
-        int days = rules.getStages().stream().filter(s -> s.id().equals(stage.getStageId()))
-                .findFirst().orElseThrow().dueDays();
+    private void startAttempt(StageProgress stage, Instant start) {
         jdbcTemplate.update("""
                 insert into stage_attempts(id,progress_id,attempt_number,started_at,due_at) values(?,?,?,?,?)
                 """, UUID.randomUUID().toString(), stage.getId(), stage.getAttemptNumber(),
-                timestamp(start), timestamp(start.plus(days, ChronoUnit.DAYS)));
+                timestamp(start), timestamp(stage.getDueAt()));
     }
 
     private void saveAttempt(Candidate card, SelectionRegulation rules, EventRecord event) {
@@ -192,7 +190,7 @@ public class JdbcSelectionStateRepository implements SelectionStore {
                     """, UUID.randomUUID().toString(), id, p.getVerdict().name(), p.getReport(),
                     p.getDecidedByUserId(), timestamp(p.getDecidedAt()));
             if (retry) {
-                startAttempt(p, rules, event.occurredAt());
+                startAttempt(p, p.getDecidedAt());
             }
         }
     }

@@ -417,8 +417,12 @@ public class SelectionService {
         if (current.getState() != StageState.AVAILABLE && current.getState() != StageState.RETRY) {
             throw new BusinessRuleException("STAGE_NOT_AVAILABLE", "Текущий этап недоступен для отправки результата");
         }
+        Instant submittedAt = now();
+        if (current.getDueAt() != null && !submittedAt.isBefore(current.getDueAt())) {
+            throw new BusinessRuleException("STAGE_EXPIRED", "Срок сдачи работы истёк");
+        }
         remember(scope, requestId, result.trim(), current.getId());
-        current.submit(result.trim(), now());
+        current.submit(result.trim(), submittedAt);
         candidate.setStatus(CandidateStatus.IN_REVIEW);
         event(
                 EventType.STAGE_RESULT_SUBMITTED,
@@ -456,6 +460,7 @@ public class SelectionService {
             openVotingForCurrentStage(candidate, actorUserId);
         } else if (verdict == Verdict.RETRY && current.getAttemptNumber() < current.getAttemptLimit()) {
             current.setAttemptNumber(current.getAttemptNumber() + 1);
+            current.setDueAt(current.getDecidedAt().plus(stage.dueDays(), ChronoUnit.DAYS));
             current.setState(StageState.RETRY);
             candidate.setStatus(CandidateStatus.IN_PROGRESS);
         } else {
@@ -828,7 +833,7 @@ public class SelectionService {
 
     private StageProgress progressFrom(SelectionStage stage, StageState state, int attemptNumber) {
         stageProgressSequence++;
-        return new StageProgress(
+        StageProgress progress = new StageProgress(
                 "stage-progress-" + stageProgressSequence,
                 stage.id(),
                 stage.name(),
@@ -837,6 +842,8 @@ public class SelectionService {
                 state,
                 attemptNumber
         );
+        progress.setDueAt(now().plus(stage.dueDays(), ChronoUnit.DAYS));
+        return progress;
     }
 
     private void assignRandomInterviewer(Candidate candidate, StageProgress progress) {

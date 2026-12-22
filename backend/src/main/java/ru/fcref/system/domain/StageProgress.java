@@ -12,6 +12,7 @@ public class StageProgress {
     private final int attemptLimit;
     private StageState state;
     private int attemptNumber;
+    private Instant dueAt;
     private String submittedResult;
     private Instant submittedAt;
     private Verdict verdict;
@@ -91,6 +92,14 @@ public class StageProgress {
         return submittedAt;
     }
 
+    public Instant getDueAt() {
+        return dueAt;
+    }
+
+    public void setDueAt(Instant dueAt) {
+        this.dueAt = dueAt;
+    }
+
     public void submit(String submittedResult, Instant submittedAt) {
         this.submittedResult = submittedResult;
         this.submittedAt = submittedAt;
@@ -136,6 +145,7 @@ public class StageProgress {
         StageProgress copy = new StageProgress(id, stageId, stageName, stageType, attemptLimit, state, attemptNumber);
         copy.assignInterviewer(assignedInterviewerUserId);
         copy.tasks = tasks;
+        copy.dueAt = dueAt;
         copy.submittedResult = submittedResult;
         copy.submittedAt = submittedAt;
         copy.verdict = verdict;

@@ -684,7 +684,7 @@ function renderStageDetails(current, rule) {
       <div class="status-item"><span>Этап</span><strong>${escapeHtml(current.stageName)}</strong></div>
       <div class="status-item"><span>Тип</span><strong>${escapeHtml(stageTypeLabels[current.stageType] || current.stageType)}</strong></div>
       <div class="status-item"><span>Попытка</span><strong>${current.attemptNumber} из ${current.attemptLimit}</strong></div>
-      <div class="status-item"><span>Срок</span><strong>${rule ? `${rule.dueDays} дн.` : 'не указан'}</strong></div>
+      <div class="status-item"><span>Срок</span><strong>${current.dueAt ? formatDate(current.dueAt) : rule ? `${rule.dueDays} дн.` : 'не указан'}</strong></div>
       <div class="status-item">
         <span>Проверяет</span>
         <strong>${escapeHtml(userName(current.assignedInterviewerUserId) || 'не назначен')}</strong>

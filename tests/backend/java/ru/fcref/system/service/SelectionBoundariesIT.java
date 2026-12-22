@@ -25,7 +25,7 @@ import ru.fcref.system.domain.Verdict;
 import ru.fcref.system.domain.VoteChoice;
 import ru.fcref.system.domain.VotingSession;
 
-/** Acceptance checks against SAD sections 5.6 and 6. Run with -Dtest=SelectionBoundariesIT. */
+/** Acceptance checks against SAD sections 4.5, 5.6 and 6. */
 class SelectionBoundariesIT {
 
     private final Clock clock = mock(Clock.class);
@@ -73,6 +73,31 @@ class SelectionBoundariesIT {
         assertThatCode(() -> service.createInvitation("member", "", "d"))
                 .as("Expired invitations must release the member's quota").doesNotThrowAnyException();
         assertThat(service.snapshot().invitations()).extracting("id").doesNotHaveDuplicates();
+    }
+
+    @Test
+    void exactAttemptDeadlineRefusesNewSubmission() {
+        Invitation link = service.createInvitation("member", "", "invite");
+        Candidate c = service.activateInvitation(link.getToken(), "Applicant").candidate();
+        int events = service.snapshot().events().size();
+        when(clock.instant()).thenReturn(Instant.parse("2026-02-08T00:00:00Z"));
+        assertThatThrownBy(() -> service.submitStageResult("c", c.getId(), "late", "upload"))
+                .isInstanceOf(BusinessRuleException.class).extracting("code").isEqualTo("STAGE_EXPIRED");
+        assertThat(c.currentStage().orElseThrow().getSubmittedAt()).isNull();
+        assertThat(service.snapshot().events()).hasSize(events);
+    }
+
+    @Test
+    void submissionOneSecondBeforeDeadlineCanBeReplayedAfterIt() {
+        Invitation link = service.createInvitation("member", "", "invite");
+        Candidate c = service.activateInvitation(link.getToken(), "Applicant").candidate();
+        Instant accepted = Instant.parse("2026-02-07T23:59:59Z");
+        when(clock.instant()).thenReturn(accepted);
+        service.submitStageResult("c", c.getId(), "work", "upload");
+        int events = service.snapshot().events().size();
+        when(clock.instant()).thenReturn(accepted.plusSeconds(2));
+        assertThat(service.submitStageResult("c", c.getId(), "work", "upload").getSubmittedAt()).isEqualTo(accepted);
+        assertThat(service.snapshot().events()).hasSize(events);
     }
 
     @Test

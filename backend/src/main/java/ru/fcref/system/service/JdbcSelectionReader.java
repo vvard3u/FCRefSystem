@@ -74,11 +74,16 @@ final class JdbcSelectionReader {
                     StageTask task = new StageTask(rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5));
                     assigned.computeIfAbsent(rs.getString(1), k -> new ArrayList<>()).add(task);
                 });
-        db.query("select * from candidate_stage_progress order by length(id),id", rs -> {
+        db.query("""
+                select p.*, a.due_at from candidate_stage_progress p
+                left join stage_attempts a on a.progress_id=p.id and a.attempt_number=p.attempt_number
+                order by length(p.id),p.id
+                """, rs -> {
             StageProgress stage = new StageProgress(rs.getString("id"), rs.getString("stage_id"), rs.getString("stage_name"),
                     StageType.valueOf(rs.getString("stage_type")), rs.getInt("attempt_limit"),
                     StageState.valueOf(rs.getString("state")), rs.getInt("attempt_number"));
             stage.assignTasks(assigned.getOrDefault(stage.getId(), List.of()));
+            stage.setDueAt(time(rs, "due_at"));
             stage.assignInterviewer(rs.getString("assigned_interviewer_user_id"));
             if (rs.getString("submitted_result") != null) {
                 stage.submit(rs.getString("submitted_result"), time(rs, "submitted_at"));
