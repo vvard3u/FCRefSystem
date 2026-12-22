@@ -55,6 +55,11 @@ public class SelectionController {
         return service.createInvitation(actorUserId(authentication), request.comment(), request.requestId());
     }
 
+    @PostMapping("/invitations/{invitationId}/cancel")
+    public Invitation cancelInvitation(@PathVariable String invitationId, Authentication authentication) {
+        return service.cancelInvitation(actorUserId(authentication), invitationId);
+    }
+
     @PostMapping("/invitations/activate")
     public ActivationResult activateInvitation(@RequestBody ActivateInvitationRequest request) {
         return service.activateInvitation(request.token(), request.fullName());
@@ -102,6 +107,11 @@ public class SelectionController {
             Authentication authentication
     ) {
         return service.castVote(actorUserId(authentication), candidateId, request.choice(), request.reason());
+    }
+
+    @PostMapping("/candidates/{candidateId}/votes/{voteId}/withdraw")
+    public Vote withdrawVote(@PathVariable String candidateId, @PathVariable String voteId, Authentication authentication) {
+        return service.withdrawVote(actorUserId(authentication), candidateId, voteId);
     }
 
     @PostMapping("/candidates/{candidateId}/voting/close")

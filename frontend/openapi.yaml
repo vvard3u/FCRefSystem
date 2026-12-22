@@ -66,6 +66,21 @@ paths:
           description: Current user is not an active club member.
         "409":
           description: Quota exhausted or business rule failed.
+  /api/invitations/{invitationId}/cancel:
+    post:
+      summary: UC-01 Cancel an active invitation as its author
+      parameters:
+        - name: invitationId
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: Cancelled invitation.
+        "403":
+          description: Only the author may cancel the invitation.
+        "409":
+          description: Invitation expired, cancelled or activated.
   /api/invitations/activate:
     post:
       security: []
@@ -147,6 +162,22 @@ paths:
       responses:
         "200":
           description: Vote accepted from current PRIVILEGED_MEMBER.
+  /api/candidates/{candidateId}/votes/{voteId}/withdraw:
+    post:
+      summary: UC-03 Withdraw own vote before closing
+      parameters:
+        - $ref: "#/components/parameters/CandidateId"
+        - name: voteId
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: Withdrawn vote, archived in the journal.
+        "404":
+          description: No matching vote by this participant.
+        "409":
+          description: Candidate blocked or voting closed.
   /api/candidates/{candidateId}/voting/close:
     post:
       summary: Close voting and calculate result

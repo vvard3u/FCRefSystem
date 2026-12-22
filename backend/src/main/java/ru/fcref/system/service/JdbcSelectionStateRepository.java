@@ -120,6 +120,8 @@ public class JdbcSelectionStateRepository implements SelectionStore {
                 insertRegulation(rules);
             }
             case INVITATION_CREATED -> insertInvitation(link);
+            case INVITATION_CANCELLED -> jdbcTemplate.update("update invitations set status=? where id=?",
+                    link.getStatus().name(), link.getId());
             case INVITATION_ACTIVATED -> jdbcTemplate.update("""
                     update invitations set status=?, activated_by_candidate_id=?, activated_at=? where id=?
                     """, link.getStatus().name(), card.getId(), timestamp(link.getActivatedAt()), link.getId());
@@ -137,6 +139,14 @@ public class JdbcSelectionStateRepository implements SelectionStore {
             case VOTE_CAST -> {
                 VotingSession vote = card.openVotingSession().orElseThrow();
                 insertVote(vote.getId(), vote.getVotes().get(vote.getVotes().size() - 1));
+            }
+            case VOTE_WITHDRAWN -> {
+                // The event retains the original vote. Only current votes participate in the tally.
+                int changed = jdbcTemplate.update("delete from votes where id=? and voting_session_id=? and voter_user_id=?",
+                        event.details().get("voteId"), event.aggregateId(), event.actorUserId());
+                if (changed != 1) {
+                    throw new IllegalStateException("Vote changed before withdrawal");
+                }
             }
             case VOTE_CLOSED -> {
                 VotingSession session = card.getVotingSessions().stream()

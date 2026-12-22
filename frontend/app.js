@@ -96,6 +96,7 @@ const verdictLabels = {
 
 const eventLabels = {
   INVITATION_CREATED: 'Создание приглашения',
+  INVITATION_CANCELLED: 'Отмена приглашения',
   INVITATION_ACTIVATED: 'Активация приглашения',
   CANDIDATE_REGISTERED: 'Регистрация кандидата',
   REGULATION_CHANGED: 'Изменение регламента',
@@ -105,6 +106,7 @@ const eventLabels = {
   VERDICT_RECORDED: 'Фиксация вердикта',
   VOTE_OPENED: 'Открытие голосования',
   VOTE_CAST: 'Подача голоса',
+  VOTE_WITHDRAWN: 'Отзыв голоса',
   VOTE_CLOSED: 'Закрытие голосования',
   COMPLAINT_CREATED: 'Жалоба',
   CANDIDATE_BLOCKED: 'Блокировка',
@@ -216,6 +218,15 @@ function render() {
   const definition = viewDefinitions.find((item) => item.id === state.view);
   viewTitle.textContent = definition?.title || 'FCRefSystem';
   app.innerHTML = viewRenderers[state.view]?.() || renderNoAvailableViews();
+  if (hasRole('ADMIN')) {
+    const blocked = state.snapshot.candidates.filter((card) => card.status === 'BLOCKED');
+    if (blocked.length) {
+      const notice = document.createElement('p');
+      notice.setAttribute('role', 'status');
+      notice.textContent = 'Заблокированы кандидаты — ' + blocked.map((card) => card.fullName).join(', ');
+      app.prepend(notice);
+    }
+  }
   wireView();
 }
 
@@ -348,7 +359,7 @@ function renderInvitations() {
       ? { ...invitation, status: 'EXPIRED' } : invitation);
   const activeCount = ownInvitations.filter((invitation) => invitation.status === 'ACTIVE').length;
   const quota = Math.max(0, state.snapshot.memberInvitationQuota - activeCount);
-  const lastInvitation = state.lastInvitation;
+  const lastInvitation = ownInvitations.find((item) => item.id === state.lastInvitation?.id && item.status === 'ACTIVE');
 
   return `
     <section class="grid grid--two">
@@ -379,13 +390,15 @@ function renderInvitations() {
     <section class="panel">
       <h2>Мои приглашения</h2>
       ${ownInvitations.length > 0 ? table(
-    ['Токен', 'Ссылка активации', 'Статус', 'Создано', 'Срок действия'],
+    ['Токен', 'Ссылка активации', 'Статус', 'Создано', 'Срок действия', 'Действие'],
     ownInvitations.map((invitation) => [
       escapeHtml(invitation.token),
       `<a href="${escapeHtml(invitationLink(invitation.token))}" target="_blank" rel="noreferrer">Открыть</a>`,
       badge(invitation.status),
       escapeHtml(formatDate(invitation.createdAt)),
-      escapeHtml(formatDate(invitation.expiresAt))
+      escapeHtml(formatDate(invitation.expiresAt)),
+      invitation.status === 'ACTIVE'
+        ? `<button class="btn" data-cancel="${escapeHtml(invitation.id)}">Отменить</button>` : '—'
     ])
   ) : placeholder('Приглашений нет', 'Созданные приглашения появятся в этом списке.')}
     </section>
@@ -514,6 +527,7 @@ function renderVoting() {
   const session = openSession || candidate.votingSessions.at(-1);
   const canManageVoting = hasRole('ADMIN');
   const canVote = hasRole('PRIVILEGED_MEMBER');
+  const ownVote = openSession?.votes.find((vote) => vote.voterUserId === state.session.id);
   const canOpenVote = canManageVoting && !openSession && current?.state === 'PASSED';
   const votePanel = canVote ? `
     <div class="panel">
@@ -532,6 +546,7 @@ function renderVoting() {
           <textarea name="reason">Решение принято по материалам кандидата</textarea>
         </label>
         <button class="btn btn--primary" type="submit">Отправить голос</button>
+        ${ownVote ? `<button class="btn" type="button" data-withdraw="${escapeHtml(ownVote.id)}">Отозвать голос</button>` : ''}
       </form>
     </div>
   ` : `
@@ -744,6 +759,14 @@ function renderJournal() {
 }
 
 function wireView() {
+  document.querySelectorAll('[data-cancel]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (window.confirm('Отменить приглашение?')) {
+        mutate(`/api/invitations/${button.dataset.cancel}/cancel`, {}, 'Приглашение отменено');
+      }
+    });
+  });
+
   const createInvitationForm = document.querySelector('#create-invitation-form');
   if (createInvitationForm) {
     createInvitationForm.addEventListener('submit', async (event) => {
@@ -814,6 +837,13 @@ function wireView() {
       state.voteChoice = button.dataset.choice;
       render();
     });
+  });
+
+  const withdraw = document.querySelector('[data-withdraw]');
+  withdraw?.addEventListener('click', () => {
+    if (window.confirm('Отозвать свой голос?')) {
+      mutate(`/api/candidates/${selectedCandidate('voting').id}/votes/${withdraw.dataset.withdraw}/withdraw`, {}, 'Голос отозван');
+    }
   });
 
   const voteForm = document.querySelector('#vote-form');

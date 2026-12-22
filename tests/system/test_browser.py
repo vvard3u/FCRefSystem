@@ -214,9 +214,50 @@ class BrowserTests(unittest.TestCase):
     def test_ui04_block(self):
         self.check_confirmation("blocking", "#block-form button[type=submit]", "CANDIDATE_BLOCKED", self.app.register())
 
+    def test_ui_decision_vote_and_close_across_engines(self):
+        app = self.enterContext(application())
+        app.rules("task")
+        for name in ("chromium", "firefox", "webkit"):
+            with self.subTest(engine=name), self.engine(name) as browser:
+                person = app.register()
+                app.submit(person, "answer")
+                with self.checked_page(browser, name, "verdict") as page:
+                    login(page, app, person.reviewer)
+                    open_view(page, "stage", person)
+                    form = page.locator("#verdict-form")
+                    form.locator("select").select_option("PASSED")
+                    with page.expect_response("**/verdicts") as response:
+                        form.locator("button[type=submit]").click()
+                    self.assertEqual(response.value.json()["state"], "PASSED")
+                with self.checked_page(browser, name, "vote") as page:
+                    login(page, app, VOTER)
+                    open_view(page, "voting", person)
+                    page.locator('[data-choice="SUPPORT"]').click()
+                    submit = page.locator("#vote-form button[type=submit]")
+                    submit.click()
+                    withdraw = page.locator("[data-withdraw]")
+                    expect(withdraw).to_be_visible()
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    withdraw.click()
+                    expect(withdraw).to_have_count(0)
+                    submit.click()
+                    expect(withdraw).to_be_visible()
+                with self.checked_page(browser, name, "close") as page:
+                    login(page, app, ADMIN)
+                    open_view(page, "voting", person)
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    with page.expect_response("**/voting/close") as response:
+                        page.locator("#close-vote").click()
+                    self.assertIs(response.value.json()["accepted"], True)
+                    expect(page.locator("#app .status-strip .status-item strong").first).to_have_text("Прошел")
+                self.assertEqual(app.card(person)["status"], "PASSED")
+
     def test_ui04_unblock(self):
         p = self.app.register()
         self.app.post(p.path("blocks"), p.reviewer, BLOCK)
+        with profile(self.chromium) as page:
+            login(page, self.app, ADMIN)
+            expect(page.locator('#app p[role="status"]')).to_contain_text(self.app.card(p)["fullName"])
         self.check_confirmation("blocking", "#unblock-candidate", "CANDIDATE_UNBLOCKED", p)
 
     def test_ui05_close_vote(self):

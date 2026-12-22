@@ -30,6 +30,33 @@ class ContractTests(unittest.TestCase):
                 self.assertTrue(error["message"].strip())
                 self.assertEqual(app.get(), before)
 
+    def test_cancel_link_and_withdraw_only_own_vote(self):
+        app = self.app
+        link = app.post("/invitations", MEMBER, {"comment": "cancel", "requestId": uuid.uuid4().hex})
+        path = f"/invitations/{link['id']}/cancel"
+        app.post(path, VOTER, expected=403)
+        self.assertEqual(app.post(path, MEMBER)["status"], "CANCELLED")
+        app.post(path, MEMBER, expected=409)
+        app.post("/invitations/activate", None, {"token": link["token"], "fullName": "Test"}, expected=409)
+
+        person = app.ready()
+        vote = app.post(person.path("votes"), VOTER, SUPPORT)
+        path = person.path(f"votes/{vote['id']}/withdraw")
+        app.post(path, REVIEWERS["privileged-2"], expected=404)
+        self.assertEqual(app.post(path, VOTER), vote)
+        app.stop()
+        app.start()
+        self.assertEqual(app.one("select status from invitations where id=%s", link["id"]), ("CANCELLED",))
+        self.assertEqual(app.one("select count(*) from votes where id=%s", vote["id"]), (0,))
+        self.assertEqual(app.one("select count(*) from selection_events where event_type='VOTE_WITHDRAWN' "
+                                 "and candidate_id=%s", person.id), (1,))
+        new_vote = app.post(person.path("votes"), VOTER, SUPPORT)
+        self.assertNotEqual(new_vote["id"], vote["id"])
+        app.post(path, VOTER, expected=404)
+        app.post(person.path("voting/close"), ADMIN)
+        app.post(person.path(f"votes/{new_vote['id']}/withdraw"), VOTER, expected=409)
+        self.assertEqual(app.one("select choice from votes where id=%s", new_vote["id"]), ("SUPPORT",))
+
     def test_disabled_account_cannot_log_in(self):
         app = self.app
         app.db.execute("insert into app_users values ('off','off','{noop}fixture','Test',false)")

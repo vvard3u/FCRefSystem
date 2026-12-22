@@ -64,7 +64,6 @@ public class SelectionService {
     private final SelectionStore store;
     private boolean needsReload;
     private int stageProgressSequence = 100;
-    private int voteSequence = 100;
     private int blockSequence = 100;
     private int complaintSequence = 100;
     private int votingSessionSequence = 100;
@@ -135,9 +134,6 @@ public class SelectionService {
             }
             for (VotingSession session : card.getVotingSessions()) {
                 votingSessionSequence = Math.max(votingSessionSequence, number(session.getId()));
-                for (Vote vote : session.getVotes()) {
-                    voteSequence = Math.max(voteSequence, number(vote.id()));
-                }
             }
             for (BlockRecord block : card.getBlocks()) {
                 blockSequence = Math.max(blockSequence, number(block.getId()));
@@ -283,6 +279,22 @@ public class SelectionService {
         remember(scope, requestId, normalizeOptional(comment), invitation.getId());
         event(EventType.INVITATION_CREATED, actor.getId(), null, invitation.getId(), Map.of());
         return invitation;
+    }
+
+    public synchronized Invitation cancelInvitation(String actorUserId, String invitationId) {
+        return command(() -> {
+            requireRole(actorUserId, Role.MEMBER);
+            Invitation link = requireInvitation(invitationId);
+            if (!actorUserId.equals(link.getAuthorUserId())) {
+                throw new BusinessRuleException("ACCESS_DENIED", "Отменить приглашение может только автор");
+            }
+            if (link.getStatus() != InvitationStatus.ACTIVE || !now().isBefore(link.getExpiresAt())) {
+                throw new BusinessRuleException("INVITATION_NOT_ACTIVE", "Приглашение уже недействительно");
+            }
+            link.setStatus(InvitationStatus.CANCELLED);
+            event(EventType.INVITATION_CANCELLED, actorUserId, null, invitationId, Map.of());
+            return link;
+        });
     }
 
     public synchronized ActivationResult activateInvitation(String token, String fullName) {
@@ -534,8 +546,7 @@ public class SelectionService {
             throw new BusinessRuleException("VOTE_ALREADY_CAST", "У пользователя уже есть актуальный голос");
         }
 
-        voteSequence++;
-        Vote vote = new Vote("vote-" + voteSequence, actorUserId, choice, reason.trim(), castAt);
+        Vote vote = new Vote("vote-" + UUID.randomUUID(), actorUserId, choice, reason.trim(), castAt);
         session.addVote(vote);
         event(
                 EventType.VOTE_CAST,
@@ -545,6 +556,27 @@ public class SelectionService {
                 Map.of("choice", choice.name())
         );
         return vote;
+    }
+
+    public synchronized Vote withdrawVote(String actorUserId, String candidateId, String voteId) {
+        return command(() -> {
+            requireRole(actorUserId, Role.PRIVILEGED_MEMBER);
+            Candidate card = requireCandidate(candidateId);
+            ensureCandidateCanMove(card);
+            VotingSession session = card.openVotingSession()
+                    .orElseThrow(() -> new BusinessRuleException("VOTE_NOT_OPEN", "Нет открытого голосования"));
+            if (!now().isBefore(session.getClosesAt())) {
+                throw new BusinessRuleException("VOTE_EXPIRED", "Срок голосования истёк");
+            }
+            Vote vote = session.getVotes().stream()
+                    .filter(v -> v.id().equals(voteId) && v.voterUserId().equals(actorUserId)).findFirst()
+                    .orElseThrow(() -> new BusinessRuleException("VOTE_NOT_FOUND", "Ваш голос не найден"));
+            session.getVotes().remove(vote);
+            event(EventType.VOTE_WITHDRAWN, actorUserId, candidateId, session.getId(),
+                    Map.of("voteId", vote.id(), "choice", vote.choice().name(), "reason", vote.reason(),
+                            "createdAt", vote.createdAt().toString()));
+            return vote;
+        });
     }
 
     @jakarta.annotation.PostConstruct
@@ -841,6 +873,7 @@ public class SelectionService {
     private boolean isInternalCandidateEvent(EventType type) {
         return type == EventType.VOTE_OPENED
                 || type == EventType.VOTE_CAST
+                || type == EventType.VOTE_WITHDRAWN
                 || type == EventType.VOTE_CLOSED
                 || type == EventType.COMPLAINT_CREATED
                 || type == EventType.ROLE_ASSIGNED

@@ -2,6 +2,7 @@ package ru.fcref.system.domain;
 
 public enum EventType {
     INVITATION_CREATED,
+    INVITATION_CANCELLED,
     INVITATION_ACTIVATED,
     CANDIDATE_REGISTERED,
     REGULATION_CHANGED,
@@ -11,6 +12,7 @@ public enum EventType {
     VERDICT_RECORDED,
     VOTE_OPENED,
     VOTE_CAST,
+    VOTE_WITHDRAWN,
     VOTE_CLOSED,
     COMPLAINT_CREATED,
     CANDIDATE_BLOCKED,
