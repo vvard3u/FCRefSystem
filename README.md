@@ -1,142 +1,113 @@
 # FCRefSystem
 
-Минимальная demo-ready версия внутренней системы отбора кандидатов в закрытое сообщество.
+Веб-приложение для отбора кандидатов в клуб. Spring Boot отдаёт и интерфейс, и JSON API на одном порту. Команды выполняйте из папки с `pom.xml`.
 
-## Stack
+[Архитектура и сценарии](docs/ReadME.md) · [Запуск тестов](docs/tests.md) · [База данных](docs/database.md) · [Результаты ревью](docs/review.md)
 
-- Java 17;
-- Spring Boot, Spring Security, JDBC;
-- PostgreSQL 16 for demo data;
-- H2 in-memory database for automated tests;
-- Maven;
-- REST API over JSON;
-- static HTML/CSS/JS interface served by the backend.
+После [подготовки тестового окружения](tests/README.md) в Linux или WSL запустите `./mvnw verify`. Для короткой демонстрации используйте `./mvnw verify -Dgroup=show`.
 
-## Structure
+## Что установить
 
-- `backend/` - Java/Spring Boot application and backend Maven module.
-- `frontend/` - static HTML/CSS/JS interface and UI assets.
-- `tests/backend/` - backend unit and API tests.
-- `figma/` - Figma prototype plugin sources.
-- source PDF documents are local-only and ignored by Git.
+| Задача | Пакеты |
+| --- | --- |
+| Запустить готовый JAR | Java 17 и PostgreSQL 16. Для БД проще использовать Docker с Compose v2 |
+| Собрать из исходников | JDK 17. Maven Wrapper уже в проекте, при первом запуске нужен интернет. Можно использовать Maven 3.9 |
+| Проверить сервер и интерфейс | Python 3.11+ с `venv` и `pip`, клиент PostgreSQL 16 с `pg_dump` и `pg_restore`, зависимости из `tests/requirements.txt`, браузеры Playwright |
+| Проверить стиль файлов интерфейса | Node.js 22 и npm. Для работы сайта они не нужны |
 
-## Run
+В Ubuntu 24.04 для сборки и проверок пригодятся `openjdk-17-jdk`, `python3-venv`, `python3-pip`, `postgresql-client-16`, `curl` и `unzip`. В Windows установите JDK 17, Docker Desktop и добавьте `bin` клиентских утилит PostgreSQL 16 в `PATH`. Для сборки достаточно одного из вариантов Maven.
 
-Start PostgreSQL 16 first. The repository includes a local demo compose file:
+## Запуск
 
-```bash
+1. Убедитесь, что 5432 и 8080 свободны. Запустите БД и дождитесь сообщения `accepting connections`.
+
+```sh
 docker compose up -d postgres
+docker compose exec postgres pg_isready -U fcref -d fcref
 ```
 
-Default database settings:
+2. Соберите актуальный JAR из исходников командами для своей ОС. В каталоге `dist` исходного архива может лежать более ранняя версия.
 
-- URL: `jdbc:postgresql://localhost:5432/fcref`
-- user: `fcref`
-- password: `fcref`
+Linux и macOS
 
-```bash
-./mvnw package
-java -jar backend/target/fc-ref-system-0.1.0-SNAPSHOT.jar
+```sh
+bash mvnw -f backend/pom.xml "-Dtest=*Test,SelectionBoundariesIT" package checkstyle:check
+java -jar backend/target/fc-ref-system-0.1.0-SNAPSHOT.jar --server.address=127.0.0.1
 ```
 
-On Windows PowerShell use `.\mvnw.cmd` instead of `./mvnw`.
+Windows PowerShell
 
-After startup:
-
-- UI: `http://localhost:8080/`
-- candidate invitation activation: `http://localhost:8080/activate.html`
-- health: `http://localhost:8080/actuator/health`
-- OpenAPI: `http://localhost:8080/openapi.yaml`
-- protected API example: `curl -u member:member http://localhost:8080/api/snapshot`
-
-The port can be changed with a startup argument:
-
-```bash
-java -jar backend/target/fc-ref-system-0.1.0-SNAPSHOT.jar --server.port=8090
+```powershell
+.\mvnw.cmd -f backend/pom.xml "-Dtest=*Test,SelectionBoundariesIT" package checkstyle:check
+java -jar backend/target/fc-ref-system-0.1.0-SNAPSHOT.jar --server.address=127.0.0.1
 ```
 
-Database settings can be changed with environment variables:
+3. Откройте [сайт](http://127.0.0.1:8080/). [Проверка состояния](http://127.0.0.1:8080/actuator/health) должна вернуть `UP`. [Описание API](http://127.0.0.1:8080/openapi.yaml) доступно на том же сервере.
 
-- `DATABASE_URL`
-- `DATABASE_DRIVER`
-- `DATABASE_USERNAME`
-- `DATABASE_PASSWORD`
+Для остановки нажмите Ctrl+C и выполните `docker compose stop postgres`. Повторный запуск сохраняет данные. Параметры подключения задаются через `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, порт приложения через `PORT`. По умолчанию используются `jdbc:postgresql://localhost:5432/fcref` и `fcref` в качестве имени и пароля. Если PostgreSQL уже установлен, создайте отдельную пустую базу и укажите её параметры, запускать Compose не нужно.
 
-## Database Inspection
+## Как показать отбор
 
-The application mirrors the demo selection state to PostgreSQL tables after every business event.
+Учебные учётные записи предназначены для локального стенда. У каждой пароль совпадает с логином.
 
-Useful tables for defense/demo:
+1. Войдите как `member`, создайте приглашение и откройте ссылку в приватном окне.
+2. Активируйте приглашение. Сохраните выданные кандидату логин и пароль, войдите под ними и отправьте работу.
+3. Посмотрите, кто назначен интервьюером. Войдите как `privileged` или `privileged2` согласно назначению и вынесите вердикт.
+4. Под пользователем `admin` проверьте журнал, регламент и роли. В открытом голосовании голосует участник с привилегиями. Итог подводит администратор.
 
-- `app_users`, `app_user_roles` - accounts and roles.
-- `invitations` - referral invitations and activation status.
-- `candidates` - candidate status and current stage.
-- `candidate_stage_progress` - stage attempts, submitted results, assigned interviewer and decisions.
-- `voting_sessions`, `votes` - opened votes, thresholds, decisions and member votes.
-- `block_records`, `complaints` - blocking and complaint flow.
-- `selection_events` - chronological audit log.
+## Проверки
 
-Example:
+Сборка выше запускает тесты Java, включая `SelectionBoundariesIT`, и Checkstyle. Отчёты находятся в `backend/target/surefire-reports`. При изменении интерфейса пересоберите JAR.
 
-```bash
-psql postgresql://fcref:fcref@localhost:5432/fcref
-select id, full_name, status, current_stage_id from candidates;
-select event_type, actor_user_id, candidate_id, occurred_at from selection_events order by occurred_at desc;
+- Запуск проверок PostgreSQL, браузеров, восстановления и нагрузки описан в [tests/README.md](tests/README.md). Используйте отдельный экземпляр PostgreSQL на порту 55432.
+- Для проверки интерфейса выполните `npm --prefix frontend ci` и `npm --prefix frontend run lint`. В PowerShell доступна команда `npm.cmd`.
+
+## PostgreSQL и SQL для демонстрации
+
+При запуске Spring выполняет [schema.sql](backend/src/main/resources/schema.sql) и [data.sql](backend/src/main/resources/data.sql). В базе 18 таблиц. [Проектный DDL из SAD](tests/postgres/FCRefSystem_PostgreSQL16.sql) проверяется отдельно в пустой схеме. Не применяйте его поверх рабочей базы.
+
+| Что хранится | Таблицы |
+| --- | --- |
+| Учётные записи, доступ | `app_users`, `app_user_roles`, `user_sessions` |
+| Регламент, этапы, задания | `selection_regulations`, `selection_stage_rules`, `selection_stage_tasks` |
+| Приглашение, кандидат, прохождение | `invitations`, `candidates`, `candidate_stage_progress` |
+| Попытки, ответы, решения | `stage_attempts`, `stage_task_results`, `stage_verdicts` |
+| Голосования, жалобы, блокировки | `voting_sessions`, `votes`, `complaints`, `block_records` |
+| Журнал, защита от повторной команды | `selection_events`, `processed_commands` |
+
+Откройте `docker compose exec postgres psql -U fcref -d fcref`. В `psql` команды `\dt` и `\d candidates` показывают таблицы и поля. После регистрации кандидата выполните следующие запросы.
+
+```sql
+-- Кандидат, приглашение и назначенный интервьюер
+SELECT c.id, c.status, i.author_user_id, c.regulation_id, c.current_stage_id,
+       p.assigned_interviewer_user_id
+FROM candidates c
+JOIN invitations i ON i.id = c.invitation_id
+LEFT JOIN candidate_stage_progress p
+       ON p.candidate_id = c.id AND p.stage_id = c.current_stage_id
+ORDER BY c.registered_at DESC LIMIT 10;
+
+-- Все попытки, включая ожидающие проверки
+SELECT p.candidate_id, p.stage_id, a.attempt_number, a.submitted_at, v.verdict
+FROM candidate_stage_progress p
+JOIN stage_attempts a ON a.progress_id = p.id
+LEFT JOIN stage_verdicts v ON v.attempt_id = a.id
+ORDER BY a.started_at DESC LIMIT 10;
+
+-- Последние события и права пользователей
+SELECT occurred_at, event_type, actor_user_id, candidate_id
+FROM selection_events ORDER BY event_order DESC LIMIT 15;
+SELECT u.username, r.role FROM app_users u
+JOIN app_user_roles r ON r.user_id = u.id ORDER BY 1, 2;
 ```
 
-## Demo Users
+Для выхода введите `\q`. Перед обновлением существующей базы сделайте резервную копию. Подставьте свободное имя вместо `fcref-before.dump`, если такой файл уже есть.
 
-All passwords are development-only and stored for MVP demonstration.
-
-| Login | Password | Roles | Main flow |
-| --- | --- | --- | --- |
-| `member` | `member` | MEMBER | create referral invitation |
-| `admin` | `admin` | MEMBER, ADMIN | manage regulation, open/close voting |
-| `privileged` | `privileged` | MEMBER, PRIVILEGED_MEMBER | vote, create complaint, create invitation, review assigned stages |
-| `privileged2` | `privileged2` | MEMBER, PRIVILEGED_MEMBER | vote, create complaint, create invitation, review assigned stages |
-
-The demo starts without invitations, candidates, voting sessions or candidate accounts.
-Create an invitation as `member`, open the generated activation link, and activate it as a candidate.
-Public invitation activation is available without login only on `/activate.html`.
-Activation creates a candidate account and returns a generated login/password in the UI.
-
-Every accepted community participant has the `MEMBER` role. Voting is a separate earned privilege:
-when an invited candidate passes every selection stage, the inviter receives `PRIVILEGED_MEMBER`.
-Interviewers are assigned per candidate stage from active privileged members. There is no separate
-interviewer login; use the privileged user shown in the candidate stage details.
-
-## MVP Scope
-
-Implemented Use Cases:
-
-- UC-01: member creates referral invitation; candidate activates invitation publicly.
-- UC-02: admin creates active selection regulation.
-- UC-03: privileged member casts a vote; admin opens and closes voting.
-- UC-04: assigned interviewer/admin blocks a candidate; admin unblocks.
-- UC-05: candidate submits current stage result; assigned interviewer/admin records verdict.
-
-Other screens are intentionally minimal and use interface placeholders where the future release scope is not implemented yet.
-
-## Test
-
-```bash
-./mvnw test
+```sh
+docker compose exec postgres pg_dump -U fcref -d fcref -Fc -f /tmp/fcref-before.dump
+docker compose cp postgres:/tmp/fcref-before.dump ./fcref-before.dump
 ```
 
-Tests cover domain rules, Basic Auth API access, clean MVP state and public invitation activation.
+Восстановление проверяйте в новой пустой базе. Не публикуйте дампы, токены и пароли.
 
-## Lint
-
-```bash
-./mvnw -pl backend checkstyle:check
-cd frontend
-npm ci
-npm run lint
-```
-
-On Windows PowerShell with script execution disabled, use `npm.cmd run lint`.
-Backend lint uses Checkstyle and checks Java sources plus backend tests. Frontend lint uses ESLint, Stylelint and HTMLHint.
-
-## CI
-
-GitHub Actions workflow `.github/workflows/ci.yml` runs backend Checkstyle, backend tests, backend package build and frontend lint.
+[Описание архитектуры](https://docs.google.com/document/d/14kpOWF0DWiKrJjWSaCWnieQZAxL9DHs1GwvTpvWxHRo/edit) · [План тестирования](https://docs.google.com/document/d/11eath9ZLDgbiaW_kvacMPkM48A6FT50oWfHewTdD-ZI/edit)
