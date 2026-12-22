@@ -1,4 +1,4 @@
-"""INST-01–05. Start the packaged application on a new database and reuse it."""
+"""Extra check of the packaged application on a new database and after restart."""
 
 import unittest
 from urllib.request import urlopen

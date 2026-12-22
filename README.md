@@ -4,7 +4,7 @@
 
 [Архитектура и сценарии](docs/ReadME.md) · [Запуск тестов](docs/tests.md) · [База данных](docs/database.md) · [Результаты ревью](docs/review.md)
 
-После [подготовки тестового окружения](tests/README.md) в Linux или WSL запустите `./mvnw verify`. Для короткой демонстрации используйте `./mvnw verify -Dgroup=show`.
+После [подготовки тестового окружения](tests/README.md) в Linux или WSL один раз выполните `./mvnw verify`. На показе с готовым JAR запустите `bash tests/check.sh show`. Три сценария на проверенном стенде заняли 48 секунд.
 
 ## Что установить
 
