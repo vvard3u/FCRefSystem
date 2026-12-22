@@ -6,20 +6,20 @@
 
 Из PowerShell перейдите в Ubuntu командой `wsl.exe -d Ubuntu-Recovered`. Для просмотра базы можно находиться в любой папке. Сайт и Maven для этого не нужны.
 
-Если контейнер остановлен, запустите его. Дождитесь `accepting connections`. Если видите `no response`, через пару секунд повторите вторую команду.
+На этом компьютере приложение для показа использует копию `fcref_demo`. База `fcref` сохраняет данные до обновления. Если контейнер остановлен, запустите его. Дождитесь `accepting connections`. Если видите `no response`, через пару секунд повторите вторую команду.
 
 ```bash
 docker start fcref-postgres
-docker exec fcref-postgres pg_isready -U fcref -d fcref
+docker exec fcref-postgres pg_isready -U fcref -d fcref_demo
 ```
 
 Откройте консоль PostgreSQL. Следующая команда по умолчанию разрешает только чтение в этом сеансе.
 
 ```bash
-docker exec -it -e PGOPTIONS='-c default_transaction_read_only=on' fcref-postgres psql -X -P pager=off -U fcref -d fcref
+docker exec -it -e PGOPTIONS='-c default_transaction_read_only=on' fcref-postgres psql -X -P pager=off -U fcref -d fcref_demo
 ```
 
-Когда появится `fcref=#`, вводите команды по одной. Команды с обратной косой чертой понимает сама консоль `psql`. SQL-запрос заканчивается точкой с запятой.
+Когда появится `fcref_demo=#`, вводите команды по одной. Команды с обратной косой чертой понимает сама консоль `psql`. SQL-запрос заканчивается точкой с запятой.
 
 | Команда | Что покажет |
 | --- | --- |
@@ -125,10 +125,10 @@ SHOW transaction_read_only;
 | --- | --- |
 | Сервер | `127.0.0.1` |
 | Порт | `5433` |
-| База | `fcref` |
+| База | `fcref_demo` |
 | Пользователь и пароль | `fcref` и `fcref` |
 
-Откройте базу `fcref` → схемы → `public` → таблицы. Для просмотра откройте данные `candidates` или `selection_events`. В SQL-редакторе можно выполнить запросы выше. Для защиты от случайных правок сначала выполните `SET default_transaction_read_only = on;` в этом же подключении. Команды со знаком `\` доступны только в `psql`.
+Откройте базу `fcref_demo` → схемы → `public` → таблицы. Для просмотра откройте данные `candidates` или `selection_events`. В SQL-редакторе можно выполнить запросы выше. Для защиты от случайных правок сначала выполните `SET default_transaction_read_only = on;` в этом же подключении. Команды со знаком `\` доступны только в `psql`.
 
 Проверьте порт командой `docker port fcref-postgres 5432` в Ubuntu. На этом компьютере файл `~/.local/share/fcref/compose.override.yml` перенаправляет порт `5433` на внутренний `5432`. В основном [docker-compose.yml](../docker-compose.yml) указан стандартный `5432`. Порт `55432` принадлежит тестовому контейнеру `fcref-plan-pg`. Его временные базы удаляются после тестов.
 
@@ -143,4 +143,18 @@ SHOW transaction_read_only;
 | Голосования, голоса, жалобы, блокировки | `voting_sessions`, `votes`, `complaints`, `block_records` |
 | Журнал и защита от повторной команды | `selection_events`, `processed_commands` |
 
-Таблицы приложения описаны в [schema.sql](../backend/src/main/resources/schema.sql). [Проектный SQL из SAD](../tests/postgres/FCRefSystem_PostgreSQL16.sql) проверяется отдельно. Не применяйте его к базе приложения. Данные хранятся в томе Docker и переживают остановку контейнера. Не удаляйте том.
+Таблицы приложения описаны в [schema.sql](../backend/src/main/resources/schema.sql) и в § 8.5 SAD. В PostgreSQL 16 у новой базы 18 таблиц, 134 поля и 9 внешних ключей. Часть правил проверяет Java. Например, авторство голоса проверяет `SelectionService`, а второй голос того же участника в одном голосовании дополнительно запрещает индекс `uq_vote_author`.
+
+Для показа выполните в `psql` команды `\d votes` и `\d stage_attempts`. Затем сравните журнал с голосами. Отозванная запись остаётся в журнале. Повторный голос получает новый номер.
+
+```sql
+SELECT event_type, candidate_id, aggregate_id, occurred_at
+FROM selection_events
+WHERE event_type IN ('VOTE_CAST', 'VOTE_WITHDRAWN', 'VOTE_CLOSED', 'STAGE_EXPIRED')
+ORDER BY event_order DESC LIMIT 10;
+
+SELECT voting_session_id, voter_user_id, choice
+FROM votes ORDER BY created_at DESC LIMIT 10;
+```
+
+[Старая схема](../tests/postgres/FCRefSystem_PostgreSQL16.sql) нужна только для регрессионных тестов в изолированной схеме. Не применяйте её к базе приложения. Данные переживают остановку контейнера. Не удаляйте том.
