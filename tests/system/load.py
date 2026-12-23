@@ -1,14 +1,18 @@
-"""PERF-01..05, STRESS-01..05. Local child JAR only. The smoke profile never reports capacity."""
+"""PERF-01..05 and STRESS-01..05. JMeter sends HTTP requests to a disposable local JAR."""
 
 import argparse
+import base64
+import csv
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
 from math import ceil
 import os
+from pathlib import Path
 import platform
-from threading import Barrier, Event
-import time
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
 
 from harness import ADMIN, BLOCK, MEMBER, SUPPORT, VOTER, application
 from volume import check, measure, prepare
@@ -35,37 +39,76 @@ def validate(records):
     return ok and bool(records)
 
 
-def record(op, duration, size, code, ok=True):
-    return dict(op=op, ms=round(duration * 1000, 3), bytes=size, code=code, ok=ok)
+def request(op, person, account, path, body, expression, expected):
+    auth = base64.b64encode(":".join(account).encode()).decode()
+    return [op, person.id, auth, "GET" if body is None else "POST", path,
+            "" if body is None else json.dumps(body), expression, expected]
 
 
-def individual(app, people):
-    """Measure each required command once on its own fixture before concurrency starts."""
-    results = []
+def jmeter(app, scripts, output, *, seconds=60, pause=0, loops=-1):
+    """Supply one private CSV per thread. Keep credentials and response bodies out of the JTL."""
+    exe = shutil.which("jmeter") or Path.home() / ".local/share/fcref/apache-jmeter-5.6.3/bin/jmeter"
+    if not Path(exe).is_file():
+        raise FileNotFoundError("Apache JMeter 5.6.3 is required. See docs/tests.md")
+    plan = Path(__file__).with_name("selection.jmx").resolve()
+    output.parent.mkdir(exist_ok=True, parents=True)
+    with TemporaryDirectory() as work:
+        for i, rows in enumerate(scripts, 1):
+            with (Path(work) / f"{i}.csv").open("w", newline="") as file:
+                csv.writer(file, delimiter="|", quoting=csv.QUOTE_NONE, quotechar=None).writerows(rows)
+        subprocess.run([exe, "-n", "-t", plan, "-l", output, "-j", output.with_suffix(".log"),
+                        f"-Jdata={work}", f"-Jport={app.port}", f"-Jusers={len(scripts)}",
+                        f"-Jduration={seconds}", f"-Jpause={int(pause * 1000)}", f"-Jloops={loops}",
+                        "-Jsample_variables=op,card", "-Jjmeter.save.saveservice.timestamp_format=ms"],
+                       check=True, timeout=seconds + 90, cwd=work)
+    with output.open() as file:
+        samples = list(csv.DictReader(file))
+    check(samples, "JMeter emitted no samples")
+    print(f"JMeter: {output}", flush=True)
+    return samples
 
-    def sample(op, path, auth, body=None):
-        data, seconds, size, status = app.exchange(path, auth, body)
-        results.append(record(op, seconds, size, status))
-        return data
 
+def record(sample):
+    return dict(op=sample["op"], ms=int(sample["elapsed"]), bytes=int(sample["bytes"]),
+                code=sample["responseCode"], ok=sample["success"] == "true" and sample["responseCode"] == "200")
+
+
+def individual(app, people, output):
     a, b, c, d, e = people[-5:]
-    sample("read", "/snapshot", ADMIN)
-    invite = sample("invite", "/invitations", MEMBER, {"requestId": "perf", "comment": "PERF-03"})
-    check(app.one("select author_user_id from invitations where id=%s", invite["id"]) == ("member-1",), "invite")
-    sample("submit", a.path("stage-results"), a.auth, {"requestId": "perf-submit", "result": "first"})
-    check(app.card(a)["stages"][0]["state"] == "SUBMITTED", "submit")
     app.submit(b, "b")
-    sample("verdict", b.path("verdicts"), b.reviewer, {"verdict": "RETRY", "report": "update"})
-    check(app.card(b)["stages"][0]["attemptNumber"] == 2, "verdict")
     app.submit(c, "c")
     app.judge(c, "PASSED")
-    sample("vote", c.path("votes"), VOTER, SUPPORT)
+    steps = [
+        request("read", a, ADMIN, "/snapshot", None, "$.candidates.length()", len(people)),
+        request("invite", a, MEMBER, "/invitations", {"requestId": "perf", "comment": "PERF-03"},
+                "$.status", "ACTIVE"),
+        request("submit", a, a.auth, a.path("stage-results"), {"requestId": "perf-submit", "result": "first"},
+                "$.state", "SUBMITTED"),
+        request("verdict", b, b.reviewer, b.path("verdicts"), {"verdict": "RETRY", "report": "update"},
+                "$.attemptNumber", 2),
+        request("vote", c, VOTER, c.path("votes"), SUPPORT, "$.choice", "SUPPORT"),
+        request("block", d, d.reviewer, d.path("blocks"), BLOCK, "$.active", "true"),
+        request("role", e, ADMIN, f"/users/{e.user_id}/roles", {"role": "MODERATOR"}, "$.id", e.user_id),
+    ]
+    rows = jmeter(app, [steps], output, loops=len(steps))
+    check([r["op"] for r in rows] == [s[0] for s in steps], "Incomplete JMeter profile")
+    check(app.one("select count(*) from invitations where author_user_id='member-1' and status='ACTIVE'") == (1,), "invite")
+    check(app.card(a)["stages"][0]["state"] == "SUBMITTED", "submit")
+    check(app.card(b)["stages"][0]["attemptNumber"] == 2, "verdict")
     check(app.card(c)["votingSessions"][0]["votes"][0]["choice"] == "SUPPORT", "vote")
-    sample("block", d.path("blocks"), d.reviewer, BLOCK)
     check(app.card(d)["status"] == "BLOCKED", "block")
-    sample("role", f"/users/{e.user_id}/roles", ADMIN, {"role": "MODERATOR"})
     check("MODERATOR" in app.get("/session", e.auth)["roles"], "role")
-    return validate(results)
+    return validate([record(row) for row in rows])
+
+
+def cycle(person, auth):
+    status = f"$.candidates[?(@.id=='{person.id}')].status"
+    return [
+        request("read", person, auth, "/snapshot", None, status, "IN_PROGRESS"),
+        request("block", person, auth, person.path("blocks"), BLOCK, "$.active", "true"),
+        request("read", person, auth, "/snapshot", None, status, "BLOCKED"),
+        request("unblock", person, auth, person.path("unblock"), {"reason": "cleared"}, "$.active", "false"),
+    ]
 
 
 def stage(users, args, trial, profile=False):
@@ -82,69 +125,37 @@ def stage(users, args, trial, profile=False):
         n = app.one("select count(*) from app_users")[0]
         log(users=users, trial=trial, cards=args.cards, accounts=n, cpu=os.cpu_count(), os=platform.system(),
             pause=args.pause, warmup=args.warmup, seconds=args.seconds, access="independent Basic accounts", jarHeapMiB=768)
-        initial = individual(app, people) if profile else True
+        folder = Path(args.results).resolve() / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        initial = individual(app, people, folder / "profile.jtl") if profile else True
         participants = people[:users]
-        stopping = Event()
-        begin = []
-        barrier = Barrier(users, action=lambda: begin.append(time.monotonic()), timeout=30)
-
-        def worker(i):
-            person = participants[i]
-            auth = accounts[i]
-            barrier.wait()
-            warm = begin[0] + args.warmup
-            end = warm + args.seconds
-            entries = []
-            blocked = False
-            writes = 0
-            turn = i % 2
-            while not stopping.is_set() and (now := time.monotonic()) < end:
-                if turn == 0:
-                    name, path, body = "read", "/snapshot", None
-                elif blocked:
-                    name, path, body = "unblock", person.path("unblock"), {"reason": "cleared"}
-                else:
-                    name, path, body = "block", person.path("blocks"), BLOCK
-                try:
-                    data, seconds, size, code = app.exchange(path, auth, body)
-                    if name == "read":
-                        card = next(c for c in data["candidates"] if c["id"] == person.id)
-                        valid = card["status"] == ("BLOCKED" if blocked else "IN_PROGRESS")
-                    else:
-                        valid = data["active"] == (not blocked)
-                        writes += 1
-                        blocked = not blocked
-                    if not valid:
-                        stopping.set()
-                        raise AssertionError(f"Integrity failure: {person.id} {name}")
-                    if now >= warm:
-                        entries.append(record(name, seconds, size, code))
-                except (OSError, AssertionError, StopIteration, KeyError) as exc:
-                    stopping.set()
-                    entries.append(record(name, time.monotonic() - now, 0, "ERROR", False))
-                    log(user=i, op=name, failure=str(exc))
-                    break
-                turn = 1 - turn
-                stopping.wait(args.pause)
-            return entries, blocked, writes
-
-        with ThreadPoolExecutor(max_workers=users) as pool:
-            results = list(pool.map(worker, range(users)))
-        complete = True
+        scripts = [cycle(person, account) for person, account in zip(participants, accounts)]
+        samples = jmeter(app, scripts, folder / f"{users}-{trial}.jtl",
+                         seconds=args.warmup + args.seconds, pause=args.pause)
+        start = min(int(s["timeStamp"]) for s in samples)
         rows = []
-        for person, (entries, blocked, writes) in zip(participants, results):
-            rows.extend(entries)
-            complete &= any(x["op"] == "read" for x in entries) and any(x["op"] != "read" for x in entries)
+        writes = Counter()
+        observed = defaultdict(set)
+        complete = len({s["threadName"] for s in samples}) == users
+        for sample in samples:
+            result = record(sample)
+            card = sample["card"]
+            if result["ok"] and result["op"] != "read":
+                writes[card] += 1
+            if int(sample["timeStamp"]) - start >= args.warmup * 1000 or not result["ok"]:
+                rows.append(result)
+                observed[card].add(result["op"])
+        for person in participants:
+            complete &= observed[person.id] == {"read", "block", "unblock"}
             status = app.one("select status from candidates where id=%s", person.id)[0]
             count = app.one("select count(*) from selection_events where candidate_id=%s "
                             "and event_type in ('CANDIDATE_BLOCKED','CANDIDATE_UNBLOCKED')", person.id)[0]
-            check(count == writes and status == ("BLOCKED" if blocked else "IN_PROGRESS"),
+            check(count == writes[person.id] and status == ("BLOCKED" if count % 2 else "IN_PROGRESS"),
                   f"STRESS-03: inconsistent status or event count for {person.id}. Stop.")
         if args.samples:
             with open(args.samples, "a", encoding="utf-8") as output:
                 for row in rows:
                     output.write(json.dumps(dict(users=users, trial=trial, **row)) + "\n")
-        passed = validate(rows) and complete and initial and not stopping.is_set()
+        passed = validate(rows) and complete and initial
         log(users=users, trial=trial, passed=passed, complete=complete, reads=sum(r["op"] == "read" for r in rows),
             writes=sum(r["op"] != "read" for r in rows))
         return passed
@@ -187,6 +198,7 @@ def main():
     parser.add_argument("--maximum", type=int, default=20, help="approved local ceiling, 20..100, step 10")
     parser.add_argument("--pause", type=float, default=1.0)
     parser.add_argument("--samples", help="JSONL file for timings, without credentials or payloads")
+    parser.add_argument("--results", default="backend/target/jmeter", help="folder for JMeter JTL and logs")
     args = parser.parse_args()
     if not 20 <= args.maximum <= 100 or args.maximum % 10 or not 0.1 <= args.pause <= 10:
         parser.error("Invalid maximum or pause")
