@@ -107,7 +107,9 @@ class Server:
                 "java", "-Xmx768m", "-jar", str(JAR), f"--spring.datasource.url={url}",
                 f"--server.address={HOST}", f"--server.port={self.port}", "--app.member-invitation-quota=3",
             ], stdout=self.log, stderr=subprocess.STDOUT, env=env, cwd=JAR.parent)
-            for _ in range(300):
+            # Startup on a busy WSL host is separate from the timed HTTP operations.
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     break
                 try:
@@ -116,7 +118,9 @@ class Server:
                 except (OSError, AssertionError):
                     time.sleep(0.2)
             self.log.seek(0)
-            raise RuntimeError("JAR startup failed\n" + self.log.read().decode(errors="replace")[-1600:])
+            status = self.process.poll()
+            reason = "not ready after 180 s" if status is None else f"exit code {status}"
+            raise RuntimeError(f"JAR startup failed ({reason})\n" + self.log.read().decode(errors="replace")[-1600:])
         except BaseException:
             self.stop()
             raise
