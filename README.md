@@ -4,7 +4,7 @@
 
 [Архитектура и сценарии](docs/ReadME.md) · [Запуск тестов](docs/tests.md) · [База данных](docs/database.md) · [Результаты ревью](docs/review.md)
 
-После [подготовки тестового окружения](tests/README.md) в Linux или WSL один раз выполните `./mvnw verify`. На показе с готовым JAR запустите `bash tests/check.sh show`. Три сценария на проверенном стенде заняли 46,365 с без учёта подготовки среды.
+После [подготовки тестового окружения](tests/README.md) в Linux или WSL один раз выполните `./mvnw verify`. На показе с готовым JAR запустите `bash tests/check.sh show`. В показ входят проверка трёх браузеров, приём кандидата после доработки и сохранность двух голосов после перезапуска. Для трёх бизнес-циклов отдельно выполните `bash tests/check.sh cycle`.
 
 ## Что установить
 
@@ -12,7 +12,8 @@
 | --- | --- |
 | Запустить готовый JAR | Java 17 и PostgreSQL 16. Для БД проще использовать Docker с Compose v2 |
 | Собрать из исходников | JDK 17. Maven Wrapper уже в проекте, при первом запуске нужен интернет. Можно использовать Maven 3.9 |
-| Проверить сервер и интерфейс | Python 3.11+ с `venv` и `pip`, клиент PostgreSQL 16 с `pg_dump` и `pg_restore`, зависимости из `tests/requirements.txt`, браузеры Playwright |
+| Проверить сервер и интерфейс | Python 3.11+ с `venv` и `pip`, клиент PostgreSQL 16 с `pg_dump` и `pg_restore`, зависимости из `tests/requirements.txt`, браузеры Playwright, Chrome и ChromeDriver для Selenium |
+| Измерить нагрузку отдельно | Apache JMeter 5.6.3 |
 | Проверить стиль файлов интерфейса | Node.js 22 и npm. Для работы сайта они не нужны |
 
 В Ubuntu 24.04 для сборки и проверок пригодятся `openjdk-17-jdk`, `python3-venv`, `python3-pip`, `postgresql-client-16`, `curl` и `unzip`. В Windows установите JDK 17, Docker Desktop и добавьте `bin` клиентских утилит PostgreSQL 16 в `PATH`. Для сборки достаточно одного из вариантов Maven.
