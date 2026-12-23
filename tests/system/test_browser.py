@@ -1,4 +1,4 @@
-"""CFG-01..05, UI-01..05. Use synthetic accounts on the disposable JAR only."""
+"""CFG-01..05, UI-01..07. Use synthetic accounts on the disposable JAR only."""
 
 from contextlib import contextmanager
 import os
@@ -68,6 +68,50 @@ class BrowserTests(unittest.TestCase):
                     browser.close()
         if len(observed) == 3:
             self.assertEqual(len(set(observed.values())), 1, f"CFG-05: {versions}, {observed}")
+
+    def test_ui06_login_palette_and_adaptive_layout(self):
+        with profile(self.chromium) as page:
+            page.goto(self.app.url)
+            form = page.locator("#login-form")
+            button = form.get_by_role("button", name="Войти")
+            expect(page.locator("body")).to_have_css("background-color", "rgb(245, 247, 250)")
+            expect(button).to_have_css("background-color", "rgb(37, 99, 235)")
+            expect(button).to_have_css("color", "rgb(255, 255, 255)")
+            expect(button).to_have_css("font-weight", "700")
+            expect(button).to_have_css("border-radius", "8px")
+            for width in (1440, 390):
+                with self.subTest(width=width):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    fields = [form.locator(f"[name={name}]") for name in ("username", "password")]
+                    boxes = [control.bounding_box() for control in [*fields, button]]
+                    for box in boxes:
+                        self.assertGreaterEqual(box["height"], 40)
+                        self.assertGreaterEqual(box["x"], 0)
+                        self.assertLessEqual(box["x"] + box["width"], width)
+                    for left, right in zip(boxes, boxes[1:]):
+                        if width == 1440:
+                            self.assertLessEqual(left["x"] + left["width"], right["x"])
+                        else:
+                            self.assertLessEqual(left["y"] + left["height"], right["y"])
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+
+    def test_ui07_status_badges_keep_text_and_colour(self):
+        person = self.app.register()
+        self.app.submit(person, "answer")
+        self.app.judge(person, "PASSED")
+        with profile(self.chromium) as page:
+            login(page, self.app, ADMIN)
+            open_view(page, "stage", person)
+            badge = page.locator("#app .status-strip .badge").first
+            expect(badge).to_have_text("Голосование")
+            expect(badge).to_have_css("background-color", "rgb(255, 244, 214)")
+            expect(badge).to_have_css("color", "rgb(183, 121, 31)")
+            self.app.post(person.path("blocks"), ADMIN, BLOCK)
+            page.reload()
+            open_view(page, "stage", person)
+            expect(badge).to_have_text("Заблокирован")
+            expect(badge).to_have_css("background-color", "rgb(253, 232, 229)")
+            expect(badge).to_have_css("color", "rgb(194, 65, 58)")
 
     def test_rbac05_logout_clears_browser_authorization(self):
         with profile(self.chromium) as page:
@@ -164,6 +208,8 @@ class BrowserTests(unittest.TestCase):
                 submit.click()
             self.assertEqual(result.value.json()["state"], "SUBMITTED")
             expect(submit).to_be_disabled()
+            expect(submit).to_have_css("opacity", "0.55")
+            expect(submit).to_have_css("cursor", "not-allowed")
             page.reload()
             expect(status).to_have_text(["На проверке", "Анкета кандидата", "Проверка результата"])
             expect(submit).to_be_disabled()

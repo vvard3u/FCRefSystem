@@ -438,7 +438,7 @@ tr:last-child td {
   padding: 14px;
 }
 
-.status-item span {
+.status-item > span {
   display: block;
   margin-bottom: 6px;
   color: var(--muted);
