@@ -497,7 +497,6 @@ public class SelectionService {
 
         if (verdict == Verdict.PASSED) {
             current.setState(StageState.PASSED);
-            openVotingForCurrentStage(candidate, actorUserId);
         } else if (verdict == Verdict.RETRY && current.getAttemptNumber() < current.getAttemptLimit()) {
             current.setAttemptNumber(current.getAttemptNumber() + 1);
             current.setDueAt(current.getDecidedAt().plus(stage.dueDays(), ChronoUnit.DAYS));
@@ -515,6 +514,9 @@ public class SelectionService {
                 current.getId(),
                 Map.of("stageName", current.getStageName(), "verdict", verdict.name())
         );
+        if (verdict == Verdict.PASSED) {
+            openVotingForCurrentStage(candidate, actorUserId);
+        }
         return current;
     }
 
